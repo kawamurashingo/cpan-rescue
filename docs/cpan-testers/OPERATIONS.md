@@ -156,3 +156,14 @@ Following the successful `DBI-1.656` Metabase send via the existing `send-batch.
 Thus the submitted DBI report left `incoming`, did not remain in `inflight`, and was filed under `sent`. The sender returned exit code 0 and printed `SENT`. This verifies **one complete transfer-and-send workflow**, not unattended scheduling or public CPAN Testers visibility.
 
 **Operational next step:** automate only the *staging/transfer* phase first with bounded 1,024-byte guest-exec stdin chunks, SHA-256 validation, and report-level deduplication; enable unattended submission only after failure handling is tested. Preserve existing `sent` reports and the `hold` subtree.
+
+## Disk full on VM 152, one stale temp file removed (2026-12-13)
+
+After resuming from the [handoff](HANDOFF-2026-11-22.ja.md), VM 151 Guest Agent ping recovered and the VM 152 smoker service remained running (PID 1396). Proxmox-to-VM 151 and Proxmox-to-VM 152 TCP/22 were open, but VM-to-VM TCP/22 remained unreachable. SSH ED25519 host keys were verified separately; no SSH access credentials/transfer accounts were provisioned.
+
+**Urgent problem:** VM 152 UFS root (`/dev/gpt/rootfs`) reported **100% used, 14 MiB available**, inode utilization 4%. `du -x -k -d 1 /` identified `/tmp` at ~46 GiB. Nine unusually large regular files in `/tmp` were owned by `cpansmoke`, one link each, last modified 2026-11-24 or 2026-11-25. `fstat` on those paths showed no open holders in that snapshot. Their provenance/content is **not yet known**; do not assume all files in `/tmp` are disposable.
+
+Exactly **one** file was removed after rechecking type, absence of symlink, owner, size, link count, age and `fstat`: `/tmp/pIjqECM9BX`, **11,920,401,255 bytes**. Before: `df -h /` **57G size / 53G used / 14M available / 100%**. After: **57G size / 41G used / 11G available / 79%**. **Eight large files remain; no other cleanup was performed.** Reports/history/logs and the existing `sent` queue were not deliberately modified.
+
+**Next:** read-only inspect the remaining file types/open holders, check active smoker and free space, then determine how such huge temporary files arise and prevent recurrence before configuring a least-privilege SSH relay. The earlier recommendation to automate 1-KiB Guest Agent chunks has been superseded by the observation of an 8-KiB timeout/agent hang; do not enable unattended QGA transfer without robust fault isolation.
+
