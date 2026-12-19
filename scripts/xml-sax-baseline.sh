@@ -1,10 +1,17 @@
 #!/usr/bin/env bash
 # Reproduce the released XML::SAX stack without installing into system Perl.
 # Usage: bash scripts/xml-sax-baseline.sh (Linux; bash, Perl, make, curl, tar, sha256sum)
+# Optional: set XML_SAX_LIBXML_PATH to an absolute Perl library directory containing
+# a prebuilt, ABI-compatible XML::LibXML (including its auto/ directory).
 set -euo pipefail
 umask 077
 export LC_ALL=C
 unset PERL5LIB PERLLIB PERL5OPT PERL_MM_OPT PERL_LOCAL_LIB_ROOT PERL_MB_OPT HARNESS_OPTIONS HARNESS_PERL_SWITCHES
+libxml_path=${XML_SAX_LIBXML_PATH:-}
+if [[ -n "$libxml_path" && ( "$libxml_path" != /* || ! -r "$libxml_path/XML/LibXML.pm" ) ]]; then
+    echo 'XML_SAX_LIBXML_PATH must be an absolute library directory containing XML/LibXML.pm' >&2
+    exit 2
+fi
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 cd "$tmp"
@@ -37,7 +44,7 @@ export PERL5LIB="$tmp/XML-SAX-Base-1.09/blib/lib:$tmp/XML-NamespaceSupport-1.12/
 # The SAX distribution's install step can edit ParserDetails.ini. Do not run it.
 build_and_test XML-SAX-1.02
 export PERL5LIB="$tmp/XML-SAX-1.02/blib/lib:$PERL5LIB"
-perl - "$tmp" <<'PERL'
+perl - "$tmp" "$libxml_path" <<'PERL'
 use strict;
 use warnings;
 use Test::More;
@@ -45,7 +52,7 @@ use XML::NamespaceSupport;
 use XML::SAX;
 use XML::SAX::Base;
 use XML::SAX::ParserFactory;
-my ($root) = @ARGV;
+my ($root, $libxml_path) = @ARGV;
 is($XML::NamespaceSupport::VERSION, '1.12', 'pinned NamespaceSupport');
 is($XML::SAX::Base::VERSION, '1.09', 'pinned SAX Base');
 is($XML::SAX::VERSION, '1.02', 'pinned SAX');
@@ -72,5 +79,22 @@ $parser->parse_string('<root xmlns="urn:example"><child>A &amp; B</child></root>
 is_deeply($sink->{elements}, [['root', 'urn:example'], ['child', 'urn:example']],
     'namespaced element events reach a downstream handler through SAX Base');
 is($sink->{text}, 'A & B', 'text and predefined entity arrive at the downstream handler');
+
+if (length $libxml_path) {
+    # Load the optional parser only after pinning and loading the baseline modules.
+    local @INC = ($libxml_path, @INC);
+    require XML::LibXML;
+    require XML::LibXML::SAX::Parser;
+    is($INC{'XML/LibXML.pm'}, "$libxml_path/XML/LibXML.pm", 'LibXML loaded from the requested library directory');
+    diag("XML::LibXML $XML::LibXML::VERSION, libxml2 " . XML::LibXML::LIBXML_RUNTIME_VERSION());
+    my $libxml_sink = Local::Collect->new;
+    my $libxml_filter = XML::SAX::Base->new(Handler => $libxml_sink);
+    # Use the class directly: an unregistered parser can silently fall back to PurePerl.
+    my $libxml_parser = XML::LibXML::SAX::Parser->new(Handler => $libxml_filter);
+    isa_ok($libxml_parser, 'XML::LibXML::SAX::Parser');
+    $libxml_parser->parse_string('<root xmlns="urn:example"><child>A &amp; B</child></root>');
+    is_deeply($libxml_sink->{elements}, $sink->{elements}, 'LibXML sends the same namespaced element events');
+    is($libxml_sink->{text}, $sink->{text}, 'LibXML sends the same decoded text');
+}
 done_testing;
 PERL
