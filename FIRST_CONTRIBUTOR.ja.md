@@ -29,11 +29,31 @@ PAUSE アカウントは必要ありません。distribution を引き取る必�
 
 1. upstream の distribution をチェックアウトする
 2. 現行の Perl でテストスイートを実行する
-3. OS、Perl のバージョン、実行したコマンド、PASS/FAIL の結果を Issue に記録する
+3. コミット、OS、Perl のバージョン、実行したコマンド、PASS/FAIL の結果を Issue に記録する
 
 Pull Request は不要です。CPAN へのリリースも不要です。Issue に残した「再現可能なメンテナンスの証拠」そのものが成果です。
 
 参加するには、#37 に「やってみたい」とコメントしてください。質問して大丈夫です。レビューとメンタリングもタスクの一部です。
+
+### 最初のテストを実行する
+
+Git、Perl 5.38 以降、`cpanm`、`prove` が使える使い捨ての Unix 系環境で、上流リポジトリを新しいディレクトリに取得します。依存モジュールは一時ディレクトリに入り、システムの Perl にはインストールされません。
+
+```sh
+git clone --branch master https://github.com/perlancar/perl-Log-Any-Adapter-Screen.git
+cd perl-Log-Any-Adapter-Screen
+git rev-parse HEAD
+uname -srm
+perl -V:version
+deps=$(mktemp -d)
+cpanm -L "$deps" --mirror https://cpan.metacpan.org --mirror-only \
+  Log::Any Log::Any::Adapter Term::ANSIColor &&
+  PERL5LIB="$deps/lib/perl5" prove -lr t
+```
+
+Git のソースツリーは Dist::Zilla を使っており、CPAN 配布物の生成時に作られるインストール用メタデータがありません。`cpanm --installdeps .` ではなく、上記のように依存モジュールを指定します（[過去の CI の記録](https://github.com/kawamurashingo/cpan-rescue/issues/11)）。
+
+#37 にはコミット、OS、Perl のバージョン、コマンド、PASS/FAIL を記録してください。テスト前の準備で止まった場合は、テスト失敗とせず、止まった手順とエラーの要点を記録します。分かりにくい手順があれば、その箇所も教えてください。
 
 ## 終わったらどうなる？
 

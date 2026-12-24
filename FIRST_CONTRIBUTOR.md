@@ -29,11 +29,31 @@ The task is deliberately small:
 
 1. Check out the upstream distribution.
 2. Run its test suite on a modern Perl.
-3. Record the OS, Perl version, command, and PASS/FAIL result in the issue.
+3. Record the commit, OS, Perl version, command, and PASS/FAIL result in the issue.
 
 A pull request is not required. A CPAN release is not required. The useful outcome is the maintenance evidence you leave in the issue.
 
 To claim it, comment on #37 that you would like to try it. Questions are welcome; review and mentoring are part of the task.
+
+### Run the first check
+
+Use a disposable Unix-like Perl environment with Git, Perl 5.38 or newer, `cpanm`, and `prove` on your PATH. Clone the upstream repository into a new directory. The commands install dependencies in a temporary location, not into your system Perl.
+
+```sh
+git clone --branch master https://github.com/perlancar/perl-Log-Any-Adapter-Screen.git
+cd perl-Log-Any-Adapter-Screen
+git rev-parse HEAD
+uname -srm
+perl -V:version
+deps=$(mktemp -d)
+cpanm -L "$deps" --mirror https://cpan.metacpan.org --mirror-only \
+  Log::Any Log::Any::Adapter Term::ANSIColor &&
+  PERL5LIB="$deps/lib/perl5" prove -lr t
+```
+
+The Git checkout uses Dist::Zilla and does not contain the installer metadata generated for a CPAN release. Use the explicit dependency list above rather than `cpanm --installdeps .` ([why the earlier CI failed](https://github.com/kawamurashingo/cpan-rescue/issues/11)).
+
+In #37, include the commit, OS, Perl version, command and PASS/FAIL. If setup stops before any tests run, report the step and the first useful error instead of calling it a test failure. If any step was confusing, tell us which one.
 
 ## What happens after that?
 
