@@ -23,9 +23,17 @@ for my $src (@copies) {
         $sha->add($buf);
         print {$out} $buf or die "$tmp: $!";
     }
-    die "$src: $!" unless defined $n;
-    close $in or die "$src: $!";
+    # A damaged source must not prevent recovery from another copy.
+    my $source_error = defined $n ? undef : "$!";
+    unless (close $in) {
+        $source_error = "$!" unless defined $source_error;
+    }
     close $out or die "$tmp: $!";
+    if (defined $source_error) {
+        warn "Cannot read source $src: $source_error\n";
+        unlink $tmp or die "$tmp: $!";
+        next;
+    }
     if ($sha->hexdigest ne lc $expected) {
         warn "Digest mismatch: $src\n";
         unlink $tmp or die "$tmp: $!";

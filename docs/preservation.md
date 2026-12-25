@@ -17,7 +17,7 @@ prove t/restore-cpan.t
 perl tools/restore-cpan.pl "${SHA256:?}" recovered.tar.gz "${A:?}" "${B:?}"
 ```
 
-Missing files and mismatches are skipped. The tool publishes only matching bytes, refuses overwrites and exits nonzero on failure. It never extracts or runs packages. Installation, dependencies and compatibility need separate tests.
+Missing files, source read errors and mismatches are skipped. Output write failures stop the drill. The tool publishes only matching bytes, refuses overwrites and exits nonzero on failure. It never extracts or runs packages. Installation, dependencies and compatibility need separate tests.
 
 ## 日本語
 
@@ -28,4 +28,4 @@ Missing files and mismatches are skipped. The tool publishes only matching bytes
 3. 配布元への接続を切ります。台帳の値を SHA256、保存ファイルのパスを A と B に設定し、上のコマンドをリポジトリ直下で実行します。ハードリンク対応のUnix環境と、Perlの Digest::SHA、File::Spec、File::Temp を使います。出力先は自分だけが書き込める場所で未使用の名前を指定します。
 4. 四半期ごとと保守者の交代時に再試験します。公開できる配布名と版、日付、独立した保存先の数、成否、所要時間をCPAN RescueのIssueに記録してください。失敗例も歓迎します。非公開パス、認証情報、配布物本体は掲載しません。
 
-欠落や不一致は飛ばし、一致したコピーだけを復元します。既存ファイルの上書きは拒否し、失敗時は非ゼロで終了します。展開や実行は行いません。依存関係の確保、インストール、動作確認は別途必要です。
+欠落、保存元の読み取りエラー、不一致は飛ばし、一致したコピーだけを復元します。出力先への書き込みエラーでは中止します。既存ファイルの上書きは拒否し、失敗時は非ゼロで終了します。展開や実行は行いません。依存関係の確保、インストール、動作確認は別途必要です。
