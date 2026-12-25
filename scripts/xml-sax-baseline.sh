@@ -96,5 +96,28 @@ if (length $libxml_path) {
     is_deeply($libxml_sink->{elements}, $sink->{elements}, 'LibXML sends the same namespaced element events');
     is($libxml_sink->{text}, $sink->{text}, 'LibXML sends the same decoded text');
 }
+
+# Verify byte-stream decoding, not only the ASCII parse_string sample.
+for my $case (
+    ['utf8', 'UTF-8', "\xe6\x97\xa5", chr(0x65e5)],
+    ['latin1', 'ISO-8859-1', "\xe9", chr(0xe9)],
+) {
+    my ($label, $encoding, $bytes, $expected) = @$case;
+    my $filename = "$root/$label.xml";
+    open my $fh, '>:raw', $filename or die "open fixture: $!";
+    print {$fh} '<?xml version="1.0" encoding="', $encoding,
+        '"?><root xmlns="urn:example"><child>', $bytes, '</child></root>'
+        or die "write fixture: $!";
+    close $fh or die "close fixture: $!";
+    my $sink = Local::Collect->new;
+    my $filter = XML::SAX::Base->new(Handler => $sink);
+    my $parser = XML::SAX::ParserFactory->parser(
+        ParserPackage => 'XML::SAX::PurePerl', Handler => $filter,
+    );
+    $parser->parse_file($filename);
+    is_deeply($sink->{elements}, [['root', 'urn:example'], ['child', 'urn:example']],
+        "$label file: namespaced events");
+    is($sink->{text}, $expected, "$label file: decoded character");
+}
 done_testing;
 PERL
