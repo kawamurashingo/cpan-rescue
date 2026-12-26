@@ -91,12 +91,15 @@ def guest(script, *args):
         raise RuntimeError("VM 152 staging failed")
     return data["out-data"].strip()
 
-def check(source):
+def check(source, stage=False):
     match = re.fullmatch(r"pass\.([A-Za-z0-9_][A-Za-z0-9_.+-]{0,150})"
                          r"\.amd64-freebsd-thread-multi\.15\.1-release-p6\.\d+\.\d+\.rpt",
                          source, re.ASCII)
     if not match or match[1] == "File-Marker-0.14":
         raise RuntimeError("ineligible filename")
+    if stage and source != ("pass.Dist-Zilla-Plugin-Clean-0.07.amd64-freebsd-thread-multi."
+                            "15.1-release-p6.1798257066.55348.rpt"):
+        raise RuntimeError("stage mode restricted to the audited sample")
     token = secrets.token_hex(16)
     name = "trial-" + token + ".bin"
     dest = "/drop/trial-" + token
@@ -120,6 +123,19 @@ def check(source):
         if guest(CLEAN, source, name, digest) != "cleaned":
             raise RuntimeError("source staging cleanup unconfirmed")
     print("VM 152 staging removed; VM 151 isolated transfer", flush=True)
+    if stage:
+        if len(body) != 73928:
+            raise RuntimeError("size differs from audited sample")
+        # Fixed name: mkdir must fail on a retry instead of publishing twice.
+        dest = "/drop/clean-007"
+        batch(151, f"mkdir {dest}")
+        batch(151, f"put relay.bin {dest}/part.bin\nget {dest}/part.bin back.bin")
+        if hashlib.sha256(Path("back.bin").read_bytes()).hexdigest() != digest:
+            raise RuntimeError("partial upload mismatch; hold clean-007")
+        batch(151, f"rename {dest}/part.bin {dest}/ready.bin")
+        print("STAGED /drop/clean-007/ready.bin SHA256=" + digest)
+        print("No queue changes or submission")
+        return
     batch(151, f"mkdir {dest}")
     try:
         batch(151, f"put relay.bin {dest}/test.bin\nget {dest}/test.bin back.bin")
@@ -131,6 +147,9 @@ def check(source):
     print("REPORT TRANSFER PASS; test copies removed; no submission")
 
 def main():
+    stage = sys.argv[1:2] == ["--stage-one"]
+    if stage:
+        del sys.argv[1]
     if len(sys.argv) != 4:
         sys.exit("Pass pinned SHA256 fingerprints for VM 151 then 152 and one report filename")
     resource.setrlimit(resource.RLIMIT_FSIZE, (1048576, 1048576))
@@ -141,11 +160,11 @@ def main():
         for vm, fp in zip((151,152), sys.argv[1:]):
             print(f"VM {vm} verifying host key", flush=True)
             pin(vm, fp)
-        check(sys.argv[3])
+        check(sys.argv[3], stage)
 
 if __name__ == "__main__":
     try:
         main()
     except Exception as exc:
         reason = str(exc) if type(exc) is RuntimeError else type(exc).__name__
-        sys.exit(f"STOP: {reason}. Check only this test ID for leftover files.")
+        sys.exit(f"STOP: {reason}. Inspect this test ID and, in stage mode, /drop/clean-007. Do not retry blindly.")
