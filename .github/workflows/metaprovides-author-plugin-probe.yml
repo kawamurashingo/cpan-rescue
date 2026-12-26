@@ -3,6 +3,9 @@ name: MetaProvides author plugin diagnostic
 on:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   plugin-probe:
     runs-on: ubuntu-latest
@@ -20,6 +23,7 @@ jobs:
           ref: cc8c2433f6e178c29eec5a0ced60fc35686108c8
           path: upstream-master
           fetch-depth: 0
+          persist-credentials: false
       - name: Restore historical master branch for Git NextRelease
         working-directory: upstream-master
         run: |
@@ -97,3 +101,31 @@ jobs:
         if: always()
         working-directory: upstream-master
         run: dzil build
+      - name: Record and unpack generated distribution
+        working-directory: upstream-master
+        run: |
+          release=Dist-Zilla-Plugin-MetaProvides-2.002005
+          test -s "$release.tar.gz"
+          test -s "$release/META.json"
+          sha256sum "$release.tar.gz" > generated.sha256
+          cat generated.sha256
+          sha256sum -c generated.sha256
+          mkdir "$RUNNER_TEMP/metaprovides-generated"
+          tar --no-same-owner --no-same-permissions -xzf "$release.tar.gz" -C "$RUNNER_TEMP/metaprovides-generated"
+          cmp "$release/META.json" "$RUNNER_TEMP/metaprovides-generated/$release/META.json"
+      - name: Retain generated diagnostic artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: metaprovides-historical-generated
+          path: |
+            upstream-master/Dist-Zilla-Plugin-MetaProvides-2.002005.tar.gz
+            upstream-master/Dist-Zilla-Plugin-MetaProvides-2.002005/META.json
+            upstream-master/generated.sha256
+          if-no-files-found: error
+          retention-days: 14
+      - name: Install and test generated distribution
+        run: |
+          cd "$RUNNER_TEMP/metaprovides-generated/Dist-Zilla-Plugin-MetaProvides-2.002005"
+          cpanm --verbose --installdeps .
+          perl Makefile.PL
+          make test
