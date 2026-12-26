@@ -1,0 +1,298 @@
+#!/usr/local/bin/perl
+# FreeBSD guest entry point. Only dispatch invokes the sender, with explicit per-file approvals.
+use strict;
+use warnings;
+use Fcntl qw(O_RDONLY O_NOFOLLOW O_NONBLOCK :flock);
+use POSIX qw(setgid setuid);
+use Digest::SHA qw(sha256_hex);
+use File::Temp qw(tempfile);
+use IO::Handle;
+my ($mode)=@ARGV;
+die "usage: guest.pl inventory|catalog|publish|history|ledger|review|dispatch\n"
+    unless @ARGV==1 && $mode =~ /\A(?:inventory|catalog|publish|history|ledger|review|dispatch)\z/;
+my $smoke="/home/cpansmoke/reports";
+my $sender="/home/cpansend";
+my $export="/var/cpan-sftp/export";
+my $drop="/var/cpan-sftp/drop";
+my $platform="amd64-freebsd-thread-multi 15.1-release-p6";
+my $cap=262144;
+my $batch=5;
+my $hex=qr/[a-f0-9]{64}/;
+umask 0077;
+$|=1;
+
+sub become {
+    my ($u,$g)=(getpwnam(shift))[2,3];
+    die "account missing\n" unless $u && $g;
+    $)="$g $g";
+    setgid($g)==0 && setuid($u)==0 or die "drop privileges\n";
+    die "identity\n" if $< != $u || $> != $u || grep { $_ != $g } split / /,$);
+}
+sub lockdir {
+    my ($d)=@_;
+    die "unsafe directory\n" unless !-l $d && -d $d && -o $d;
+    sysopen(my $h,$d,O_RDONLY|O_NOFOLLOW) or die "directory open\n";
+    flock($h,LOCK_EX|LOCK_NB) or die "busy\n";
+    return $h;
+}
+sub entries {
+    my ($d)=@_;
+    die "unexpected link\n" if -l $d;
+    opendir(my $dh,$d) or die "directory unreadable\n";
+    my @list=sort grep { $_ ne "." && $_ ne ".." } readdir $dh;
+    return @list;
+}
+sub readfile {
+    my ($file,$max,$owned)=@_;
+    sysopen(my $fh,$file,O_RDONLY|O_NOFOLLOW|O_NONBLOCK) or die "open\n";
+    my @s=stat $fh;
+    die "metadata\n" unless @s && -f _ && $s[3]==1 && $s[7]>0 && $s[7]<=$max;
+    die "owner\n" if $owned && $s[4]!=$>;
+    my $n=sysread($fh,my $data,$s[7]+1);
+    my @after=stat $fh;
+    die "unstable\n" unless defined $n && $n==$s[7] && $after[7]==$n && $after[9]==$s[9];
+    return $data;
+}
+sub parse {
+    my ($data,$candidate)=@_;
+    my ($head,$body)=split /\r?\nReport:/,$data,2;
+    die "format\n" unless defined $body && length($body) && length($head)<8192;
+    my @s=$head=~/^Subject:[ \t]*([^\r\n]+)/mig;
+    die "subject\n" unless @s==1;
+    my @f=split " ",$s[0];
+    die "subject fields\n" unless @f==4 && $f[0]=~/\A(?:PASS|FAIL|NA|UNKNOWN)\z/i;
+    if ($candidate) {
+        my @p=$head=~/^X-Test-Reporter-Perl:[ \t]*(\S+)/mig;
+        die "policy\n" unless @p==1 && $f[1]=~/\A[A-Za-z0-9][A-Za-z0-9.+_-]{0,149}\z/
+            && lc($f[1]) ne "file-marker-0.14" && $s[0] eq "PASS $f[1] $platform";
+    }
+    return (sha256_hex(lc($f[1])),sha256_hex($data),$f[1]);
+}
+sub save {
+    my ($dir,$file,$data,$group,$replace)=@_;
+    my ($h,$tmp)=tempfile(".pending-XXXXXXXX",DIR=>$dir,UNLINK=>0);
+    eval {
+        print {$h} $data or die "write\n";
+        $h->sync or die "sync\n";
+        close $h or die "close\n";
+        if (defined $group) {
+            chown(0,$group,$tmp)==1 or die "group\n";
+            chmod(0640,$tmp)==1 or die "mode\n";
+        }
+        if ($replace) { rename($tmp,"$dir/$file") or die "publish index\n" }
+        else { link($tmp,"$dir/$file") or die "publish blob\n"; unlink($tmp) or die "unlink\n" }
+        1;
+    } or do { my $e=$@; unlink $tmp; die $e };
+}
+sub inventory {
+    my ($out,$known)=@_;
+    become("cpansmoke");
+    chdir $smoke or die "reports\n";
+    my (%seen,$total,$other,$hold,$dups,$published);
+    ($total,$other,$hold,$dups,$published)=(0,0,0,0,0);
+    for my $n (reverse entries(".")) {
+        next unless $n =~ /\.rpt\z/i;
+        ++$total;
+        if ($n !~ /^pass\./i) { ++$other; next }
+        my @st=lstat $n;
+        if (!@st || !-f _ || time-$st[9]<300) { ++$hold; next }
+        my $data;
+        my ($key,$sha,$dist)=eval {
+            $data=readfile($n,$cap,1);
+            parse($data,1)
+        };
+        if ($@ || $n !~ /\Apass\.\Q$dist\E\.amd64-freebsd-thread-multi\.15\.1-release-p6\.[0-9]+\.[0-9]+\.rpt\z/) {
+            ++$hold; next;
+        }
+        if ($seen{$key}++) { ++$dups; next }
+        if ($out) {
+            my $size=0;
+            if ($mode eq "publish" && !$known->{$sha} && $published<$batch) {
+                $size=length($data);
+                ++$published;
+            }
+            print "$key $sha $size\n" or die;
+            print $data or die if $size;
+        }
+    }
+    my $unique=scalar keys %seen;
+    print STDERR "reports=$total nonpass=$other held=$hold duplicates=$dups unique=$unique\n";
+    die "no eligible reports\n" unless $unique;
+}
+sub history {
+    my $h=shift ? undef : lockdir($sender);
+    chdir $sender or die "home\n";
+    my %seen;
+    for my $d (qw(incoming inflight sent)) {
+        my @files=entries($d);
+        die "HOLD: $d not empty\n" if $d ne "sent" && @files;
+        for my $n (@files) {
+            die "unexpected sent entry\n" unless $n =~ /\.rpt\z/i;
+            my ($key)=parse(readfile("$d/$n",1048576,0),0);
+            $seen{$key}=1;
+        }
+        print STDERR "$d=".scalar(@files)."\n";
+    }
+    die "HOLD: missing confirmed sent history\n" unless $seen{sha256_hex("dist-zilla-plugin-clean-0.07")};
+    return \%seen;
+}
+sub worker {
+    my ($f)=@_;
+    my $pid=open(my $pipe,"-|");
+    die "fork\n" unless defined $pid;
+    if (!$pid) { $f->(); close STDOUT or die; exit 0 }
+    return $pipe;
+}
+sub finished {
+    my ($pipe)=@_;
+    close $pipe or die "worker failed; ignore partial results\n";
+}
+sub disk {
+    my ($dir)=@_;
+    open(my $df,"-|","/bin/df","-Pk",$dir) or die "df\n";
+    my @rows=<$df>;
+    close $df or die "df failed\n";
+    my @v=split " ",$rows[-1];
+    die "df format\n" unless @v>=6 && $v[3]=~/^\d+$/ && $v[4]=~/^(\d+)%$/;
+    my $pct=$1;
+    print STDERR "disk_used=$pct% free_KiB=$v[3]\n";
+    die "HOLD: disk threshold\n" if $pct>=85 || $v[3]<2097152;
+}
+# Only an operator-owned list of exact reviewed digests can allow a submission.
+# Keep the list small. The SFTP accounts cannot create or modify approvals.
+sub dispatch {
+    my $allow="/etc/cpan-relay.approved";
+    my @st=lstat $allow;
+    die "HOLD: no protected approvals\n" unless @st && -f _ && $st[4]==0 && !($st[2]&0077);
+    my @allowed=split /\n/,readfile($allow,16384,1);
+    die "approval format\n" if !@allowed || grep { !/\A$hex\z/ } @allowed;
+    my %allow=map { $_=>1 } @allowed;
+    my $pipe=worker(sub {
+        become("cpanpush");
+        for my $file (entries($drop)) {
+            next unless $file =~ /\A($hex)-($hex)\.ready\z/;
+            my ($k,$s)=($1,$2);
+            next unless $allow{$s};
+            my $bytes=readfile("$drop/$file",$cap,1);
+            my ($id,$sha)=parse($bytes,1);
+            die "mismatch\n" unless $id eq $k && $sha eq $s;
+            print length($bytes)."\n",$bytes or die;
+        }
+    });
+    become("cpansend");
+    $ENV{HOME}=$sender;
+    $ENV{USER}=$ENV{LOGNAME}="cpansend";
+    disk($sender);
+    my $lock=lockdir($sender);
+    my $seen=history(1);
+    my ($data,$key,$digest,$dist);
+    while (my $line=<$pipe>) {
+        die "length\n" unless $line =~ /\A([0-9]{1,6})\n\z/;
+        my $size=$1;
+        die "size\n" unless $size>0 && $size<=$cap;
+        my $n=read($pipe,my $bytes,$size);
+        die "partial\n" unless defined $n && $n==$size;
+        my ($k,$s,$d)=parse($bytes,1);
+        die "not approved\n" unless $allow{$s};
+        next if defined $data || $seen->{$k};
+        ($data,$key,$digest,$dist)=($bytes,$k,$s,$d);
+    }
+    finished($pipe);
+    unless (defined $data) { print "No new approved report\n"; return }
+    my $send="$sender/send-batch.pl";
+    my @s=lstat $send;
+    die "sender metadata\n" unless @s && -f _ && $s[4]==$> && ($s[2]&0777)==0700 && $s[7]==1496;
+    my $name="pass.$dist.amd64-freebsd-thread-multi.15.1-release-p6.".time.".$$.rpt";
+    my $mark=".relay-attempt-$key";
+    my ($fh,$tmp)=tempfile(".verified-XXXXXXXX",DIR=>$sender,UNLINK=>1);
+    print {$fh} $data or die "write\n";
+    $fh->sync or die "sync\n";
+    close $fh or die "close\n";
+    die "snapshot\n" unless sha256_hex(readfile($tmp,$cap,1)) eq $digest;
+    die "history changed\n" if history(1)->{$key};
+    mkdir $mark,0700 or die "HOLD: unresolved previous attempt\n";
+    link($tmp,"incoming/$name") or die "HOLD: admission failed\n";
+    unlink $tmp or die "HOLD: temp cleanup\n";
+    my @q=entries("incoming");
+    die "HOLD: queue changed\n" if @q!=1 || $q[0] ne $name || scalar(entries("inflight"));
+    my $rc=system("/usr/local/bin/perl",$send);
+    die "HOLD: check sender manually, no retry\n" unless $rc==0 && history(1)->{$key}
+        && sha256_hex(readfile("sent/$name",$cap,1)) eq $digest;
+    print "Local sent copy verified; public listing unconfirmed\n";
+}
+
+if ($mode eq "dispatch") {
+    dispatch();
+} elsif ($mode eq "inventory") {
+    disk($smoke);
+    inventory(0,{});
+} elsif ($mode eq "history") {
+    become("cpansend");
+    disk($sender);
+    my $seen=history();
+    print "unique_sent=".scalar(keys %$seen)." history OK\n";
+} elsif ($mode eq "ledger") {
+    my $pipe=worker(sub {
+        become("cpansend");
+        my $seen=history();
+        print "$_\n" for sort keys %$seen;
+    });
+    become("cpanpush");
+    disk($drop);
+    my $lock=lockdir($drop);
+    my $data="";
+    while (my $line=<$pipe>) {
+        die "ledger\n" unless $line =~ /\A$hex\n\z/ && length($data)<8_000_000;
+        $data.=$line;
+    }
+    finished($pipe);
+    die "empty ledger\n" unless length $data;
+    save($drop,"sent.v1",$data,undef,1);
+    print "Ledger refreshed. No queue changes.\n";
+} elsif ($mode eq "review") {
+    my $pipe=worker(sub {
+        become("cpanpush");
+        for my $n (entries($drop)) {
+            next unless $n =~ /\A($hex)-($hex)\.ready\z/;
+            my ($k,$s)=($1,$2);
+            my ($id,$sha)=parse(readfile("$drop/$n",$cap,1),1);
+            die "invalid ready file\n" unless $id eq $k && $sha eq $s;
+            print "$id $sha\n";
+        }
+    });
+    become("cpansend");
+    disk($sender);
+    my $seen=history();
+    my ($new,$dup)=(0,0);
+    while (my $row=<$pipe>) {
+        die "row\n" unless $row =~ /\A($hex) ($hex)\n\z/;
+        if ($seen->{$1}++) { ++$dup } else { ++$new; print "candidate $2\n" if $new<=5 && -t STDOUT }
+    }
+    finished($pipe);
+    print "new=$new duplicate=$dup no queue changes or submission\n";
+} else {
+    disk($export);
+    my $lock=lockdir($export);
+    my $gid=getgrnam("cpanpull");
+    die "group\n" unless $gid;
+    my %known=map { /\A($hex)\.blob\z/ ? ($1=>1) : () } entries($export);
+    my $pipe=worker(sub { inventory(1,\%known) });
+    my ($index,$added)=("",0);
+    while (my $row=<$pipe>) {
+        die "bad record\n" unless $row =~ /\A($hex) ($hex) ([0-9]{1,6})\n\z/;
+        my ($key,$sha,$size)=($1,$2,$3);
+        die "limit\n" if $size>$cap || length($index)>8_000_000;
+        if ($size) {
+            die "unexpected content\n" if $mode ne "publish" || ++$added>$batch;
+            my $n=read($pipe,my $buf,$size);
+            die "short read\n" unless defined $n && $n==$size && sha256_hex($buf) eq $sha;
+            save($export,"$sha.blob",$buf,$gid,0);
+            $known{$sha}=1;
+        }
+        $index.="$key $sha ".($known{$sha}?1:0)."\n";
+    }
+    finished($pipe);
+    die "empty catalog\n" unless length $index;
+    save($export,"catalog.v1",$index,$gid,1);
+    print "Catalog refreshed; added=$added\n";
+}
