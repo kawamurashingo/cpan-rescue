@@ -34,12 +34,27 @@ done
 
 # CPAN configuration is executable Perl. Never load it as root.
 cd /
-SHELL=/bin/sh /usr/bin/su -m cpansmoke -c \
-    'exec /usr/bin/env -i HOME=/home/cpansmoke PATH=/bin:/usr/bin:/usr/local/bin /usr/bin/timeout 20 /usr/local/bin/perl -' <<'PERL' || status=1
+/usr/bin/env -i HOME=/home/cpansmoke PATH="$PATH" /usr/bin/timeout 20 \
+    /usr/local/bin/perl - <<'PERL' || status=1
 use strict;
 use warnings;
+use POSIX qw(setgid setuid);
 use Fcntl qw(O_RDONLY O_NOFOLLOW O_NONBLOCK);
-die "Wrong user\n" unless $> && $> == getpwnam("cpansmoke");
+my ($u,$g) = (getpwnam("cpansmoke"))[2,3];
+die "Invalid account\n" unless $u && $g;
+if ($> == 0) {
+    $) = "$g $g";
+    setgid($g) == 0 or die "setgid: $!";
+    setuid($u) == 0 or die "setuid: $!";
+}
+die "Wrong identity\n" unless $< == $u && $> == $u && !grep { $_ != $g } split / /, $);
+for my $f (qw(mInpOM2ooY rG7UWqcv7z SME9uvR8lX)) {
+    sysopen(my $h, "/tmp/$f", O_RDONLY|O_NOFOLLOW|O_NONBLOCK) or do { warn "$f: $!"; next };
+    my @s = stat $h;
+    die "$f unexpected file" unless -f _ && $s[4] == $u && $s[3] == 1;
+    sysread($h, my $buf, 160) == 160 or die "$f short read";
+    print "$f ", ($buf =~ /Please tell me where I can find your apache src/i ? "MATCH" : "OTHER"), "\n";
+}
 require CPAN;
 no warnings "once";
 require CPAN::HandleConfig;
