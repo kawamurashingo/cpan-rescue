@@ -4,6 +4,8 @@
 
 [Software Longevity — ソフトウェアを長く使い続けられる世界へ](Software-Longevity.md)
 
+[CPANの配布物を1件、オフラインで復元する実験に参加する](docs/preservation.md#日本語)
+
 **CPAN Testers 実機作業の続きはこちら：** [**2026-11-22 最新の引き継ぎ・次回の開始手順**](docs/cpan-testers/HANDOFF-2026-11-22.ja.md)。
 
 **CPAN Testers に参加してみたい方へ：** [FreeBSD / Proxmox でテスターになる手順 →](docs/cpan-testers/README.ja.md)。
