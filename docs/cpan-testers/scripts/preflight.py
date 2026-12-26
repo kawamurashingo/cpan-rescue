@@ -4,7 +4,7 @@ import json
 import re
 import subprocess
 
-GUEST = r'''
+COMMON = r'''
 use strict;
 use warnings;
 use POSIX qw(setgid setuid);
@@ -34,7 +34,8 @@ sub key {
         $n =~ /\A(pass|fail|unknown|na)\.([^\r\n]+)\.[0-9]+\.[0-9]+\.rpt\z/i;
     return (lc($1),$2,sha256_hex(lc($1).".".$2));
 }
-if ($user eq "cpansend") {
+'''
+SENDER = r'''
     for my $dir (qw(incoming inflight)) {
         my @q=files($dir);
         die "queue not empty" if @q;
@@ -45,9 +46,11 @@ if ($user eq "cpansend") {
         my (undef,undef,$hash)=key($_);
         print "$hash\n";
     }
-    exit;
-}
-my %sent=map { $_=>1 } @ARGV;
+'''
+SMOKER = r'''
+my @keys=split /,/,shift;
+die "missing keys" unless @keys && !grep { !/\A[a-f0-9]{64}\z/ } @keys;
+my %sent=map { $_=>1 } @keys;
 my (%seen,%matched);
 my ($pass,$excluded,$overlap,$repeat,$candidate)=(0,0,0,0,0);
 my @reports=files("reports");
@@ -65,25 +68,67 @@ print join(" ",scalar @reports,$pass,$excluded,$overlap,scalar keys %matched,$re
 '''
 
 
+# Never print untrusted guest text, command arguments or raw exceptions.
+def reason(data):
+    msg = data.decode("utf-8", "replace") if isinstance(data, bytes) else str(data)
+    for marker in ("queue not empty", "sent count changed", "unexpected entry",
+                   "unrecognized filename", "invalid directory", "missing keys",
+                   "can't locate digest/sha.pm", "permission denied", "no such file",
+                   "not running", "not responding", "timeout", "timed out",
+                   "too long", "too many", "parameter verification failed",
+                   "unknown option", "usage:", "syntax error", "failed to execute",
+                   "guest agent is not running", "does not exist", "died at -e"):
+        if marker in msg.lower():
+            return marker
+    return "unclassified" if msg else "empty"
+
+
 def probe(vm, user, *args):
+    code = COMMON + (SENDER if vm == 151 else SMOKER)
     cmd = ["qm", "guest", "exec", str(vm), "--", "/usr/local/bin/perl",
-           "-e", GUEST, user, *args]
-    raw = subprocess.check_output(cmd, timeout=25, stderr=subprocess.DEVNULL)
-    reply = json.loads(raw)
-    if (reply.get("exited") != 1 or reply.get("exitcode") != 0
-            or reply.get("out-truncated") or reply.get("err-truncated")
-            or reply.get("err-data")):
-        raise SystemExit(f"VM {vm} probe failed or incomplete. Recheck queues and filename format.")
-    return reply["out-data"].splitlines()
+           "-e", code, user]
+    if args:
+        cmd.append(",".join(args))
+    label = f"VM {vm}"
+    print(f"{label} checking ({sum(len(s) for s in cmd)} argument bytes)", flush=True)
+    try:
+        result = subprocess.run(cmd, timeout=25, capture_output=True)
+    except subprocess.TimeoutExpired:
+        raise SystemExit(f"{label}: host timeout (25s); check QGA before retry")
+    except OSError as exc:
+        raise SystemExit(f"{label}: cannot start qm errno={exc.errno}")
+    if result.returncode:
+        raise SystemExit(f"{label}: qm rc={result.returncode} "
+                         f"stderr={reason(result.stderr)} stdout={reason(result.stdout)}")
+    try:
+        reply = json.loads(result.stdout)
+    except (ValueError, RecursionError):
+        raise SystemExit(f"{label}: invalid JSON bytes={len(result.stdout)} "
+                         f"stderr={reason(result.stderr)}")
+    if not isinstance(reply, dict):
+        raise SystemExit(f"{label}: unexpected JSON type")
+    if reply.get("exited") != 1:
+        raise SystemExit(f"{label}: guest completion missing; check QGA")
+    if reply.get("out-truncated") or reply.get("err-truncated"):
+        raise SystemExit(f"{label}: truncated guest output")
+    rc = reply.get("exitcode")
+    if rc != 0 or reply.get("err-data"):
+        status = rc if type(rc) is int else "missing"
+        raise SystemExit(f"{label}: guest rc={status} stderr={reason(reply.get('err-data',''))}")
+    data = reply.get("out-data")
+    if not isinstance(data, str) or not data.strip():
+        raise SystemExit(f"{label}: missing or empty out-data")
+    print(f"{label}: guest completed", flush=True)
+    return data.splitlines()
 
 
 def main():
     sent = probe(151, "cpansend")
     if len(sent) != 20 or not all(re.fullmatch("[0-9a-f]{64}", h) for h in sent):
-        raise SystemExit("Invalid sender snapshot")
+        raise SystemExit("VM 151 invalid sender snapshot")
     rows = probe(152, "cpansmoke", *sorted(set(sent)))
     if len(rows) != 1 or not re.fullmatch(r"[0-9]{1,9}( [0-9]{1,9}){6}", rows[0]):
-        raise SystemExit("Invalid smoker snapshot")
+        raise SystemExit("VM 152 invalid smoker snapshot")
     total, passed, excluded, overlap, matched, repeat, candidates = map(int, rows[0].split())
     if not (passed <= total and matched <= min(overlap, len(set(sent)))
             and passed == excluded + overlap + repeat + candidates):
@@ -94,7 +139,4 @@ def main():
 
 
 if __name__ == "__main__":
-    try:
-        main()
-    except (subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError):
-        raise SystemExit("Incomplete guest response. No transfer attempted.")
+    main()
