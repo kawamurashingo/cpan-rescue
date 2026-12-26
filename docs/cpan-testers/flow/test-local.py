@@ -1,0 +1,88 @@
+"""Isolated Linux fixtures. Substitute paths and IDs, no network or queue sender."""
+import hashlib
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import relay
+
+here = Path(__file__).resolve().parent
+source=(here/"guest.pl").read_text()
+assert os.getuid()!=0, "use an unprivileged test user"
+with tempfile.TemporaryDirectory() as tmp:
+    os.chdir(tmp)
+    for d in "reports reports/hold export drop sent incoming inflight".split():
+        Path(d).mkdir(mode=0o700)
+    script=source.replace('/home/cpansmoke/reports',tmp+'/reports').replace('/home/cpansend',tmp).replace('/var/cpan-sftp',tmp)
+    script=re.sub(r'sub become \{.*?\n\}', 'sub become {}',script,flags=re.S)
+    script=script.replace('getgrnam("cpanpull")','$)').replace('my $gid=$);','my $gid=1;').replace('chown(0,$group,$tmp)==1','1')
+    script=script.replace("/etc/cpan-relay.approved",tmp+"/approved").replace("$st[4]==0","$st[4]==$>").replace('system("/usr/local/bin/perl",$send)','system("/usr/bin/perl",$send)')
+    Path("guest.pl").write_text(script)
+    def guest(mode,fail=False):
+        p=subprocess.run(["perl","guest.pl",mode],text=True,capture_output=True)
+        print(mode,p.stdout.strip(),p.stderr.strip())
+        assert bool(p.returncode)==fail
+        return p.stdout+p.stderr
+    def report(dist,number,folder="reports"):
+        filename=f"pass.{dist}.amd64-freebsd-thread-multi.15.1-release-p6.{number}.42.rpt"
+        f=Path(folder)/filename
+        f.write_text(f"From: tester\nX-Test-Reporter-Perl: 5.42.3\nSubject: PASS {dist} amd64-freebsd-thread-multi 15.1-release-p6\nReport: test\n")
+        os.utime(f,(1000000,1000000))
+        return f
+    name="Dist-Zilla-Plugin-Clean-0.07"
+    report(name,1,"sent")
+    report(name,2)
+    report("Never-1",1,"reports/hold")
+    for i in range(7):
+        report(f"Example-{i}",1)
+    report("Example-3",2)
+    report("File-Marker-0.14",1)
+    report("Bad-1",1).write_text("bad")
+    report("Large-1",1).write_bytes(b"x"*262145)
+    (Path("reports")/"pass.Link.rpt").symlink_to("/dev/null")
+    Path("reports/fail.Test.rpt").touch()
+    assert "unique=8" in guest("inventory")
+    guest("history")
+    guest("catalog")
+    guest("ledger")
+    # Exercise local OpenSSH in direct mode; only replace the absolute chroot paths.
+    relay.client=lambda vm:["sftp","-D","/usr/lib/openssh/sftp-server"+(" -R" if vm==152 else ""),"-b","-"]
+    real_run=subprocess.run
+    def local_run(cmd,**kw):
+        if cmd[0]=="sftp":
+            kw["input"]=kw["input"].replace(" /export/"," export/").replace(" /drop"," drop")
+        return real_run(cmd,**kw)
+    relay.subprocess.run=local_run
+    relay.relay(False)
+    assert not list(Path("export").glob("*.blob"))
+    for _ in range(3):
+        guest("publish")
+        relay.relay(True)
+    files=list(Path("drop").glob("*.ready"))
+    assert len(files)==7
+    assert "new=7" in guest("review")
+    report("Example-0",1,"sent")
+    assert "new=6 duplicate=1" in guest("review")
+    guest("dispatch",True)
+    sender=Path("send-batch.pl")
+    sender.write_text('my ($f)=glob("incoming/*.rpt"); $f=~s!^incoming/!!; rename "incoming/$f","sent/$f" or die;'.ljust(1496))
+    sender.chmod(0o700)
+    picks=[f for f in files if b"Example-0 " not in f.read_bytes()]
+    approval=Path("approved")
+    approval.write_text(hashlib.sha256(picks[0].read_bytes()).hexdigest()+"\n")
+    approval.chmod(0o600)
+    assert "Local sent copy verified" in guest("dispatch")
+    assert "No new approved" in guest("dispatch")
+    approval.write_text(hashlib.sha256(picks[1].read_bytes()).hexdigest()+"\n")
+    sender.write_text("exit 7;".ljust(1496))
+    guest("dispatch",True)
+    guest("dispatch",True)
+    assert len(list(Path("incoming").iterdir()))==1
+    for staged in Path("incoming").iterdir(): staged.unlink()
+    guest("dispatch",True)
+    files[0].write_bytes(b"bad")
+    guest("review",True)
+    Path("inflight/pending").touch()
+    guest("ledger",True)
+    print("fixture tests passed")
