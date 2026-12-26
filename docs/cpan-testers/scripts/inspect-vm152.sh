@@ -12,7 +12,8 @@ printf "cpansmoke uid="; id -u cpansmoke
 status=0
 service cpansmoker onestatus || status=1
 for name in knknrbK0kR bECECqzvlh PL9gWUmSmP kMJFuI49_j \
-            2jvpNifKIp dZKoP6Fmls X4f532CXcY RfeTJrl4d0
+            2jvpNifKIp dZKoP6Fmls X4f532CXcY RfeTJrl4d0 \
+            mInpOM2ooY rG7UWqcv7z SME9uvR8lX
 do
     file=/tmp/$name
     echo "=== $file ==="
@@ -33,8 +34,8 @@ done
 
 # CPAN configuration is executable Perl. Never load it as root.
 cd /
-sudo -n -H -u cpansmoke /usr/bin/env -i HOME=/home/cpansmoke PATH="$PATH" \
-    /usr/bin/timeout 20 /usr/local/bin/perl - <<'PERL' || status=1
+SHELL=/bin/sh /usr/bin/su -m cpansmoke -c \
+    'exec /usr/bin/env -i HOME=/home/cpansmoke PATH=/bin:/usr/bin:/usr/local/bin /usr/bin/timeout 20 /usr/local/bin/perl -' <<'PERL' || status=1
 use strict;
 use warnings;
 use Fcntl qw(O_RDONLY O_NOFOLLOW O_NONBLOCK);
