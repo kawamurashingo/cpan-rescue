@@ -58,7 +58,17 @@ with tempfile.TemporaryDirectory() as tmp:
     assert not list(Path("export").glob("*.blob"))
     for _ in range(3):
         guest("publish")
-        relay.relay(True)
+        relay.relay(True, bounded=True)
+    assert len(list(Path("drop").glob("*.ready")))==5
+    partial=Path("drop/.part-probe")
+    partial.touch()
+    try:
+        relay.relay(True, bounded=True)
+        raise AssertionError("ignored partial upload")
+    except RuntimeError as e:
+        assert "unfinished upload" in str(e)
+    partial.unlink()
+    relay.relay(True)
     files=list(Path("drop").glob("*.ready"))
     assert len(files)==7
     assert "new=7" in guest("review")
@@ -69,11 +79,11 @@ with tempfile.TemporaryDirectory() as tmp:
     sender.write_text('my ($f)=glob("incoming/*.rpt"); $f=~s!^incoming/!!; rename "incoming/$f","sent/$f" or die;'.ljust(1496))
     sender.chmod(0o700)
     picks=[f for f in files if b"Example-0 " not in f.read_bytes()]
-    script=script.replace('$dir[4]==0','$dir[4]==$>')
+    script=script.replace('$dir[4]==0','$dir[4]==$>').replace('$out[4]==0','$out[4]==$>')
     Path("guest.pl").write_text(script)
     original=sender.read_bytes()
     pilot_files=picks[:5]
-    held=[(f,f.read_bytes()) for f in files if f not in pilot_files]
+    held=[(f,f.read_bytes()) for f in files if f not in pilot_files and f in picks]
     for f,_ in held: f.unlink()
     targets=[hashlib.sha256(f.read_bytes()).hexdigest() for f in pilot_files]
     manifest=hashlib.sha256("".join(s+"\n" for s in sorted(targets)).encode()).hexdigest()
@@ -84,6 +94,12 @@ with tempfile.TemporaryDirectory() as tmp:
         p=subprocess.run(["perl","guest.pl","pilot",manifest],text=True,capture_output=True)
         print(p.stdout,p.stderr)
         assert (p.returncode==0)==ok
+    assert len(list(Path("drop").glob("*.ready")))==6
+    for mode in ["classify","focus"]:
+        with open("preview","wb") as out:
+            os.chmod("preview",0o600)
+            p=subprocess.run(["perl","guest.pl",mode,manifest],stdout=out)
+        assert p.returncode==0 and b"Example-0 " not in Path("preview").read_bytes()
     pilot("0"*64)
     assert len(list(Path("sent").iterdir()))==2
     sender.write_text(('if (-f "first") {exit 7} open my $h,">first" or die; close $h; '+original.decode().strip()).ljust(1496))
