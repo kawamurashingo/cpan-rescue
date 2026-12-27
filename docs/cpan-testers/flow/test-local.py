@@ -134,4 +134,20 @@ with tempfile.TemporaryDirectory() as tmp:
     guest("review",True)
     Path("inflight/pending").touch()
     guest("ledger",True)
+    for i in range(20):
+        report(f"Later-{i}",1)
+    def blobs():
+        return list(Path("export").glob("*.blob"))
+    before=len(blobs())
+    assert before==8
+    assert "max_add=5" in guest("export-check") and len(blobs())==before
+    assert "added=5" in guest("publish-limited")
+    assert "added=2" in guest("publish-limited")
+    assert "added=0" in guest("publish-limited") and len(blobs())==15
+    stale=Path("export/.pending-interrupted")
+    stale.touch()
+    guest("publish-limited",True)
+    stale.unlink()
+    blobs()[0].write_bytes(b"corrupt")
+    guest("publish-limited",True)
     print("fixture tests passed")
