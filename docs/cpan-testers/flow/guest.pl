@@ -8,9 +8,9 @@ use Digest::SHA qw(sha256_hex);
 use File::Temp qw(tempfile);
 use IO::Handle;
 my ($mode,$manifest)=@ARGV;
-die "usage: guest.pl inventory|catalog|publish|export-check|publish-limited|history|ledger|review|inspect|dispatch or classify|focus|pilot MANIFEST_SHA256\n"
+die "usage: guest.pl inventory|catalog|publish|export-check|publish-limited|history|ledger|review|audit|inspect|dispatch or classify|focus|pilot MANIFEST_SHA256\n"
     unless (@ARGV==2 && ($mode eq "classify" || $mode eq "focus" || $mode eq "pilot") && $manifest =~ /\A[a-f0-9]{64}\z/)
-        || @ARGV==1 && $mode =~ /\A(?:inventory|catalog|publish|export-check|publish-limited|history|ledger|review|inspect|dispatch)\z/;
+        || @ARGV==1 && $mode =~ /\A(?:inventory|catalog|publish|export-check|publish-limited|history|ledger|review|audit|inspect|dispatch)\z/;
 my $smoke="/home/cpansmoke/reports";
 my $sender="/home/cpansend";
 my $export="/var/cpan-sftp/export";
@@ -300,12 +300,15 @@ sub classify {
     }
     finished($history_pipe);
     die "empty history\n" unless %sent;
-    my (@ids,@summary);
+    my (@ids,@summary,%totals,%pending);
+    my $audit=($mode eq "audit");
     for my $file (entries($drop)) {
+        die "HOLD: incomplete transfer\n" if $audit && $file =~ /\A\.part-/;
         next unless $file =~ /\.ready\z/;
         die "unexpected entry\n" unless $file =~ /\A($hex)-($hex)\.ready\z/;
         my ($key,$digest)=($1,$2);
         next if $sent{$key};
+        die "HOLD: duplicate pending key\n" if $audit && $pending{$key}++;
         die "too many unsent reports\n" if @ids >= $batch;
         my $raw=readfile("$drop/$file",$cap,1);
         my ($id,$sha,$dist)=parse($raw,1);
@@ -346,6 +349,10 @@ sub classify {
             elsif ($build && $rest !~ $hint) { ++$counts{build_only} }
             elsif ($old) { ++$counts{other} }
         }
+        if ($audit) {
+            $totals{$_}+=$counts{$_} for keys %counts;
+            next;
+        }
         if ($focus) {
             my $labels=join(" ",map { "$_=$keywords{$_}" } sort keys %keywords);
             push @summary,"$dist keywords: ".($labels || "none")."\n";
@@ -353,6 +360,15 @@ sub classify {
         }
         push @summary, "$dist ".join(" ",map { "$_=".($counts{$_}||0) }
             qw(flagged build_only other review extra secret email home ip))."\n";
+    }
+    # No per-report data, digests or approvals in unattended mode.
+    if ($audit) {
+        my $status=@ids ? "MANUAL_REVIEW" : "EMPTY";
+        print "status=$status pending=".scalar(@ids)." ".
+            join(" ",map { "$_=".($totals{$_}||0) }
+                 qw(flagged build_only other review extra secret email home ip)).
+            " submitted=0\n";
+        return;
     }
     die "changed batch\n" unless @ids && sha256_hex(join("",sort @ids)) eq $manifest;
     if ($focus) {
@@ -396,7 +412,7 @@ sub pilot {
 }
 if ($mode eq "pilot") {
     pilot();
-} elsif ($mode eq "classify" || $mode eq "focus") {
+} elsif ($mode eq "classify" || $mode eq "focus" || $mode eq "audit") {
     classify();
 } elsif ($mode eq "inspect") {
     inspect();
