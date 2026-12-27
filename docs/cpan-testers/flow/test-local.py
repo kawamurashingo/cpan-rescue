@@ -69,6 +69,39 @@ with tempfile.TemporaryDirectory() as tmp:
     sender.write_text('my ($f)=glob("incoming/*.rpt"); $f=~s!^incoming/!!; rename "incoming/$f","sent/$f" or die;'.ljust(1496))
     sender.chmod(0o700)
     picks=[f for f in files if b"Example-0 " not in f.read_bytes()]
+    script=script.replace('$dir[4]==0','$dir[4]==$>')
+    Path("guest.pl").write_text(script)
+    original=sender.read_bytes()
+    pilot_files=picks[:5]
+    held=[(f,f.read_bytes()) for f in files if f not in pilot_files]
+    for f,_ in held: f.unlink()
+    targets=[hashlib.sha256(f.read_bytes()).hexdigest() for f in pilot_files]
+    manifest=hashlib.sha256("".join(s+"\n" for s in sorted(targets)).encode()).hexdigest()
+    def pilot(pin,ok=False):
+        a=Path("approved.once")
+        a.write_text("\n".join([pin]+targets)+"\n")
+        a.chmod(0o600)
+        p=subprocess.run(["perl","guest.pl","pilot",manifest],text=True,capture_output=True)
+        print(p.stdout,p.stderr)
+        assert (p.returncode==0)==ok
+    pilot("0"*64)
+    assert len(list(Path("sent").iterdir()))==2
+    sender.write_text(('if (-f "first") {exit 7} open my $h,">first" or die; close $h; '+original.decode().strip()).ljust(1496))
+    pilot(hashlib.sha256(sender.read_bytes()).hexdigest())
+    assert len(list(Path("sent").iterdir()))==3 and len(list(Path("incoming").iterdir()))==1
+    for f in Path("incoming").iterdir(): f.unlink()
+    for f in Path("sent").glob("*.rpt"):
+        if hashlib.sha256(f.read_bytes()).hexdigest() in targets: f.unlink()
+    for f in Path(".").glob(".relay-attempt-*"): f.rmdir()
+    sender.write_bytes(original)
+    pilot(hashlib.sha256(sender.read_bytes()).hexdigest(),True)
+    assert len(list(Path("sent").iterdir()))==7 and not Path("approved.once").exists()
+    pilot(hashlib.sha256(sender.read_bytes()).hexdigest())
+    assert len(list(Path("sent").iterdir()))==7
+    for f in Path("sent").glob("*.rpt"):
+        if hashlib.sha256(f.read_bytes()).hexdigest() in targets: f.unlink()
+    for f in Path(".").glob(".relay-attempt-*"): f.rmdir()
+    for f,data in held: f.write_bytes(data)
     approval=Path("approved")
     approval.write_text(hashlib.sha256(picks[0].read_bytes()).hexdigest()+"\n")
     approval.chmod(0o600)
