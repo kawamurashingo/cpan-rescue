@@ -42,6 +42,21 @@ with tempfile.TemporaryDirectory() as tmp:
     report("Large-1",1).write_bytes(b"x"*262145)
     (Path("reports")/"pass.Link.rpt").symlink_to("/dev/null")
     Path("reports/fail.Test.rpt").touch()
+    assert "status=EMPTY pending=0" in guest("audit")
+    def audit_sample():
+        raw=b"X-Test-Reporter-Perl: 5.42.3\nSubject: PASS Private-1 amd64-freebsd-thread-multi 15.1-release-p6\nReport: test\npassword=fixture-value\nuser@example.test\n/home/test/\n"
+        sha=hashlib.sha256(raw).hexdigest()
+        key=hashlib.sha256(b"private-1").hexdigest()
+        f=Path("drop")/(key+"-"+sha+".ready")
+        f.write_bytes(raw)
+        out=guest("audit")
+        assert "status=MANUAL_REVIEW pending=1" in out and "secret=1 email=1 home=1 ip=0 submitted=0" in out
+        assert all(x not in out for x in ("fixture-value","example.test","Private-1",key,sha))
+        assert f.read_bytes()==raw and not list(Path("incoming").iterdir())
+        f.write_bytes(b"changed")
+        guest("audit",True)
+        f.unlink()
+    audit_sample()
     assert "unique=8" in guest("inventory")
     guest("history")
     guest("catalog")
@@ -62,6 +77,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert len(list(Path("drop").glob("*.ready")))==5
     partial=Path("drop/.part-probe")
     partial.touch()
+    guest("audit",True)
     try:
         relay.relay(True, bounded=True)
         raise AssertionError("ignored partial upload")
@@ -71,6 +87,7 @@ with tempfile.TemporaryDirectory() as tmp:
     relay.relay(True)
     files=list(Path("drop").glob("*.ready"))
     assert len(files)==7
+    guest("audit",True)
     assert "new=7" in guest("review")
     report("Example-0",1,"sent")
     assert "new=6 duplicate=1" in guest("review")
@@ -95,6 +112,7 @@ with tempfile.TemporaryDirectory() as tmp:
         print(p.stdout,p.stderr)
         assert (p.returncode==0)==ok
     assert len(list(Path("drop").glob("*.ready")))==6
+    assert "status=MANUAL_REVIEW pending=5" in guest("audit")
     for mode in ["classify","focus"]:
         with open("preview","wb") as out:
             os.chmod("preview",0o600)
@@ -134,6 +152,7 @@ with tempfile.TemporaryDirectory() as tmp:
     guest("review",True)
     Path("inflight/pending").touch()
     guest("ledger",True)
+    guest("audit",True)
     for i in range(20):
         report(f"Later-{i}",1)
     def blobs():
