@@ -8,9 +8,9 @@ use Digest::SHA qw(sha256_hex);
 use File::Temp qw(tempfile);
 use IO::Handle;
 my ($mode,$manifest)=@ARGV;
-die "usage: guest.pl inventory|catalog|publish|export-check|publish-limited|history|ledger|review|audit|inspect|dispatch or classify|focus|pilot MANIFEST_SHA256\n"
+die "usage: guest.pl inventory|catalog|publish|export-check|publish-limited|history|ledger|review|reconcile|audit|inspect|dispatch or classify|focus|pilot MANIFEST_SHA256\n"
     unless (@ARGV==2 && ($mode eq "classify" || $mode eq "focus" || $mode eq "pilot") && $manifest =~ /\A[a-f0-9]{64}\z/)
-        || @ARGV==1 && $mode =~ /\A(?:inventory|catalog|publish|export-check|publish-limited|history|ledger|review|audit|inspect|dispatch)\z/;
+        || @ARGV==1 && $mode =~ /\A(?:inventory|catalog|publish|export-check|publish-limited|history|ledger|review|reconcile|audit|inspect|dispatch)\z/;
 my $smoke="/home/cpansmoke/reports";
 my $sender="/home/cpansend";
 my $export="/var/cpan-sftp/export";
@@ -410,7 +410,46 @@ sub pilot {
         print "Verified $n/$batch\n";
     }
 }
-if ($mode eq "pilot") {
+# Compare staged and archived bytes without deleting, renaming or approving.
+sub reconcile {
+    my $pipe=worker(sub {
+        become("cpanpush");
+        my %keys;
+        for my $file (entries($drop)) {
+            die "HOLD: incomplete transfer\n" if $file =~ /\A\.part-/;
+            next unless $file =~ /\.ready\z/;
+            die "invalid staging entry\n" unless $file =~ /\A($hex)-($hex)\.ready\z/;
+            my ($k,$s)=($1,$2);
+            my ($key,$sha)=parse(readfile("$drop/$file",$cap,1),1);
+            die "staging mismatch\n" if $key ne $k || $sha ne $s || $keys{$key}++;
+            print "$key $sha\n" or die "pipe\n";
+        }
+    });
+    become("cpansend");
+    my $lock=lockdir($sender);
+    my $seen=history(1);
+    my %sent;
+    for my $f (entries("sent")) {
+        die "unexpected sent file\n" unless $f =~ /\.rpt\z/i;
+        my ($key,$sha)=parse(readfile("sent/$f",1048576,0),0);
+        $sent{$key}{$sha}++;
+    }
+    my ($exact,$pending,$different)=(0,0,0);
+    while (my $line=<$pipe>) {
+        die "bad row\n" unless $line =~ /\A($hex) ($hex)\n\z/;
+        my ($key,$sha)=($1,$2);
+        if (!$seen->{$key}) { ++$pending }
+        elsif ($sent{$key}{$sha} && $sent{$key}{$sha}==1 && keys(%{$sent{$key}})==1) { ++$exact }
+        else { ++$different }
+    }
+    finished($pipe);
+    print "exact_archive=$exact pending=$pending different_or_ambiguous=$different deleted=0 submitted=0\n";
+    die "HOLD: investigate archive differences\n" if $different;
+}
+
+if ($mode eq "reconcile") {
+    reconcile();
+} elsif ($mode eq "pilot") {
     pilot();
 } elsif ($mode eq "classify" || $mode eq "focus" || $mode eq "audit") {
     classify();
