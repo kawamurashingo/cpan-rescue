@@ -281,15 +281,30 @@ sub inspect {
 # Manifest = SHA256 of sorted lowercase report digests, each ending in LF.
 # focus writes unredacted lines only to a protected file. Hints are not approvals.
 sub classify {
+    # Read authoritative history in a separate worker, never as cpanpush.
+    my $history_pipe=worker(sub {
+        become("cpansend");
+        my $seen=history();
+        print "$_\n" for keys %$seen;
+    });
     my $focus=($mode eq "focus");
     private_output() if $focus;
     my @preview;
     become("cpanpush");
+    my %sent;
+    while (my $line=<$history_pipe>) {
+        die "invalid history key\n" unless $line =~ /\A($hex)\n\z/;
+        $sent{$1}=1;
+    }
+    finished($history_pipe);
+    die "empty history\n" unless %sent;
     my (@ids,@summary);
     for my $file (entries($drop)) {
         next unless $file =~ /\.ready\z/;
-        die "unexpected entry\n" unless $file =~ /\A($hex)-($hex)\.ready\z/ && @ids<$batch;
+        die "unexpected entry\n" unless $file =~ /\A($hex)-($hex)\.ready\z/;
         my ($key,$digest)=($1,$2);
+        next if $sent{$key};
+        die "too many unsent reports\n" if @ids >= $batch;
         my $raw=readfile("$drop/$file",$cap,1);
         my ($id,$sha,$dist)=parse($raw,1);
         die "report mismatch\n" unless $key eq $id && $digest eq $sha;
