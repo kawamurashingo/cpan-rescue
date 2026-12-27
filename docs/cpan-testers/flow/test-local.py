@@ -113,6 +113,12 @@ with tempfile.TemporaryDirectory() as tmp:
         assert (p.returncode==0)==ok
     assert len(list(Path("drop").glob("*.ready")))==6
     assert "status=MANUAL_REVIEW pending=5" in guest("audit")
+    assert "exact_archive=1 pending=5 different_or_ambiguous=0" in guest("reconcile")
+    archived=next(Path("sent").glob("pass.Example-0.*"))
+    saved=archived.read_bytes()
+    archived.write_bytes(saved+b"changed")
+    assert "different_or_ambiguous=1" in guest("reconcile",True)
+    archived.write_bytes(saved)
     for mode in ["classify","focus"]:
         with open("preview","wb") as out:
             os.chmod("preview",0o600)
@@ -130,6 +136,8 @@ with tempfile.TemporaryDirectory() as tmp:
     sender.write_bytes(original)
     pilot(hashlib.sha256(sender.read_bytes()).hexdigest(),True)
     assert len(list(Path("sent").iterdir()))==7 and not Path("approved.once").exists()
+    assert "exact_archive=6 pending=0 different_or_ambiguous=0" in guest("reconcile")
+    assert len(list(Path("drop").glob("*.ready")))==6
     pilot(hashlib.sha256(sender.read_bytes()).hexdigest())
     assert len(list(Path("sent").iterdir()))==7
     for f in Path("sent").glob("*.rpt"):
@@ -152,6 +160,7 @@ with tempfile.TemporaryDirectory() as tmp:
     guest("review",True)
     Path("inflight/pending").touch()
     guest("ledger",True)
+    guest("reconcile",True)
     guest("audit",True)
     for i in range(20):
         report(f"Later-{i}",1)
