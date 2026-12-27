@@ -2,6 +2,10 @@
 
 These programs are for the VM 151 / VM 152 reference installation. They do not use QEMU Guest Agent. A dry run reads the two SFTP indexes, without moving report bodies or changing queues. No cron job or permission to publish is installed by downloading these files.
 
+## VM 151 ledger-only scheduler
+
+Run [install-ledger.pl](install-ledger.pl) as FreeBSD root with --check first. Run --install only after preflight succeeds. It checks for conflicting cron entries, verifies the pinned 161b18f guest.pl, runs history, refreshes sent.v1, then creates /etc/cron.d/cpan-ledger. Do not also add the example ledger line. Check /var/log/messages for cpan-ledger and the timestamp on /var/cpan-sftp/drop/sent.v1. The schedule runs at 00,15,30,45 and never invokes the sender. --disable removes only the matching cron file. If queues are nonempty the refresh fails, leaving the last ledger in place. Review failures before relying on the index.
+
 ## PVE-only schedule installer
 
 Use [install-pve.py](install-pve.py) on PVE as root with the verified relay.py from 161b18f. Run `python3 -I install-pve.py --check RELAY_FILE FP151 FP152` then replace --check with --install to enable the job. Both verify the relay digest and run a read-only SFTP check. The installer checks common cron locations for conflicts, not arbitrary wrappers or systemd timers. Do not also install the example host job below.
