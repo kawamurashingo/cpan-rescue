@@ -75,34 +75,80 @@ def candidate(row, second=False):
             and re.fullmatch(r"[\da-fA-F]{8}(?:-[\da-fA-F]{4}){3}-[\da-fA-F]{12}", str(row.get("guid")), re.ASCII))
 
 
-def main(second=False):
+def requests(second, individual):
+    if not second:
+        yield "first", URL
+        return
+    base = "https://api.cpantesters.org/v3/summary"
+    query = urllib.parse.urlencode(dict(osname="freebsd", perl="5.42.3",
+                                       grade="pass", since="2026-12-27T03:00:00Z"))
+    if individual:
+        for dist, version in SECOND.items():
+            yield dist, f"{base}/{dist}/{version}?{query}"
+    else:
+        yield "second", base + "?" + query
+    yield "anchor", base + "/true/v1.0.2?osname=freebsd"
+
+
+def main(second=False, individual=False):
     selected = SECOND if second else TARGETS
     stats = dict(bytes=0, rows=0)
     found = {}
     started = time.monotonic()
+    limit = 150 if individual else 60
 
     def tick(*_):
         elapsed = int(time.monotonic() - started + 0.5)
-        if elapsed >= 60:
+        if elapsed >= limit:
             raise TimeoutError()
         print(f"{elapsed}s  bytes={stats['bytes']}  rows={stats['rows']}  hits={len(found)}", flush=True)
 
-    print("GET only | max 60s | no submission", flush=True)
+    print(f"GET only | max {limit}s | no submission", flush=True)
     signal.signal(signal.SIGALRM, tick)
     signal.setitimer(signal.ITIMER_REAL, 5, 5)
     status = "complete"
     try:
-        with urllib.request.urlopen(URL, timeout=30) as response:
-            print("HTTP", response.status, flush=True)
-            for row in records(response, stats):
-                if candidate(row, second):
-                    found[row["guid"].lower()] = row
-                    ref = found.get(ANCHOR, {}).get("reporter")
-                    if ref and selected.keys() <= {r["dist"] for r in found.values() if r.get("reporter") == ref}:
-                        status = "all five candidates seen"
-                        break
-    except urllib.error.HTTPError as exc:
-        status = f"HTTP {exc.code}"
+        failures = 0
+        for label, url in requests(second, individual):
+            if label == "anchor" and (not found or ANCHOR in found):
+                continue
+            print("Query:", label, flush=True)
+            try:
+                with urllib.request.urlopen(url, timeout=25) as response:
+                    print("HTTP", response.status, flush=True)
+                    for row in records(response, stats):
+                        if not candidate(row, second):
+                            continue
+                        key = row["guid"].lower()
+                        if label == "anchor" and key != ANCHOR:
+                            continue
+                        found[key] = row
+                        if label == "anchor":
+                            break
+                        if second and not individual and selected.keys() <= {r["dist"] for r in found.values()}:
+                            break
+                        if not second:
+                            ref = found.get(ANCHOR, {}).get("reporter")
+                            if ref and selected.keys() <= {r["dist"] for r in found.values() if r.get("reporter") == ref}:
+                                break
+                failures = 0
+            except urllib.error.HTTPError as exc:
+                failures += 1
+                status = "partial"
+                print(label, "HTTP", exc.code, flush=True)
+                if exc.code == 429 or (exc.headers and exc.headers.get("Retry-After")):
+                    break
+            except (OSError, ValueError) as exc:
+                failures += 1
+                status = "partial"
+                print(label, type(exc).__name__, flush=True)
+            if failures >= 2:
+                print("Two consecutive errors; stopping requests")
+                break
+            if time.monotonic() - started >= limit:
+                raise TimeoutError()
+            if individual and label != "anchor":
+                time.sleep(2)
     except KeyboardInterrupt:
         status = "interrupted"
     except Exception as exc:
@@ -123,6 +169,6 @@ def main(second=False):
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] not in ([], ["--second"]):
-        sys.exit("usage: check.py [--second]")
-    main(bool(sys.argv[1:]))
+    if sys.argv[1:] not in ([], ["--second"], ["--individual"]):
+        sys.exit("usage: check.py [--second|--individual]")
+    main(bool(sys.argv[1:]), "--individual" in sys.argv)
