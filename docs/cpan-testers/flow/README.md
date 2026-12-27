@@ -16,6 +16,12 @@ VM 152 publish adds at most five 256 KiB-or-smaller snapshots per run. It accept
 
 Run publish on 152, then --relay on the host, then review on 151. The host checks the catalog hashes and Subject, uploads to a random temporary destination, verifies the readback, then renames it to a .ready entry. Only up to five new reports move per run. A partial transfer may leave a .part-* entry, which review ignores. Do not delete arbitrary staging files. Review checks hashes and local history independently. Interactive review prints at most five candidate digests. Neither an index nor a filename is proof of authority to post.
 
+## Bounded staging before scheduling
+
+Use `--check` first. It reports staged_sent (retained staged keys also in the ledger), pending (all staged keys absent from the ledger), slots and pending_outside_catalog. A zero already_staged count does not mean drop is empty. Incomplete .part-* files and duplicate or invalid .ready entries stop inspection. Preserve them for manual reconciliation.
+
+For recurring host jobs, use `--bounded` to limit the total pending count to five across runs with a single host writer. The legacy --relay limit applies only per invocation. Classify, focus and pilot now exclude previously sent keys using local sender history before matching the pending manifest. No staging files are removed. The host limit does not constrain VM 152 export growth. Keep publish manual until retention and monitoring are in place. No job here authorizes public submissions.
+
 ## Optional scheduling after live checks
 
 Use root-owned, non-writable paths. Install guest.pl at /usr/local/libexec/cpan-relay.pl on each guest and relay.py at /usr/local/sbin/cpan-relay.py on Proxmox. Use only the applicable example lines in the corresponding **system** crontab. Avoid duplicates. The example assumes synchronized clocks and schedules are in the same time zone; the guests may display different time zones. Keep cron mail monitored or route nonzero exits to an existing alert system. No external notification endpoint is configured.
@@ -25,9 +31,9 @@ Use root-owned, non-writable paths. Install guest.pl at /usr/local/libexec/cpan-
 0,15,30,45 * * * * root /usr/local/bin/perl /usr/local/libexec/cpan-relay.pl ledger
 10,25,40,55 * * * * root /usr/local/bin/perl /usr/local/libexec/cpan-relay.pl review
 # VM 152
-2,17,32,47 * * * * root /usr/local/bin/perl /usr/local/libexec/cpan-relay.pl publish
+# 2,17,32,47 * * * * root /usr/local/bin/perl /usr/local/libexec/cpan-relay.pl publish
 # Proxmox only. Replace both placeholders with independently verified fingerprints.
-6,21,36,51 * * * * root /usr/bin/python3 /usr/local/sbin/cpan-relay.py --relay SHA256:FP151 SHA256:FP152
+6,21,36,51 * * * * root /usr/bin/python3 /usr/local/sbin/cpan-relay.py --bounded SHA256:FP151 SHA256:FP152
 ~~~
 
 Check available capacity and growth of export, drop, source and sent. Guest jobs stop at 85% disk use or below 2 GiB free. No automatic pruning is implemented. The checks cannot detect a guest or cron daemon that never runs. Use external monitoring for that failure mode.
