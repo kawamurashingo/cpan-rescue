@@ -66,27 +66,38 @@ def indexes():
     return ledger, records
 
 def listing():
-    out = subprocess.run(client(151), input="ls -1 /drop\n", capture_output=True,
+    out = subprocess.run(client(151), input="ls -1a /drop\n", capture_output=True,
                          timeout=25, text=True, check=True).stdout
     files = set()
     for row in out.splitlines():
         name = row.strip().split("/")[-1]
-        if re.fullmatch(f"{HEX}-{HEX}\\.ready", name):
+        if name.startswith(".part-"):
+            raise RuntimeError("unfinished upload; inspect drop")
+        if name.endswith(".ready"):
+            if not re.fullmatch(f"{HEX}-{HEX}\\.ready", name) or name[:64] in files:
+                raise RuntimeError("invalid or duplicate staging entry")
             files.add(name[:64])
     return files
 
-def relay(active):
+def relay(active, bounded=False):
     sent, reports = indexes()
     staged = listing()
+    pending = staged - sent
+    slots = max(0, 5 - len(pending))
     candidates = [k for k in reports if k not in sent and k not in staged]
     ready = [k for k in candidates if reports[k][1]=="1"]
     print(f"history_keys={len(sent)} catalog={len(reports)} sent_matches={len(sent.intersection(reports))} "
           f"already_staged={len((reports.keys()-sent)&staged)} candidates={len(candidates)} available={len(ready)}", flush=True)
+    print(f"staged_sent={len(staged & sent)} pending={len(pending)} slots={slots} "
+          f"pending_outside_catalog={len(pending - reports.keys())}", flush=True)
     if not active:
         print("DRY RUN; no report bodies transferred")
         return
     done = 0
-    for key in ready[:5]:
+    if bounded and (len(pending) > 5 or pending - reports.keys()):
+        raise RuntimeError("inspect pending staging entries")
+    limit = slots if bounded else 5
+    for key in ready[:limit]:
         sha = reports[key][0]
         batch(152, f"get /export/{sha}.blob data")
         data = Path("data").read_bytes()
@@ -107,8 +118,8 @@ def relay(active):
     print(f"relayed={done}; no queue changes or submission")
 
 def main():
-    if len(sys.argv)!=4 or sys.argv[1] not in ("--check","--relay"):
-        sys.exit("relay.py --check|--relay VM151_FINGERPRINT VM152_FINGERPRINT")
+    if len(sys.argv)!=4 or sys.argv[1] not in ("--check","--relay","--bounded"):
+        sys.exit("relay.py --check|--relay|--bounded VM151_FINGERPRINT VM152_FINGERPRINT")
     os.umask(0o077)
     os.environ["LC_ALL"]="C"
     resource.setrlimit(resource.RLIMIT_FSIZE,(9_000_000,9_000_000))
@@ -117,7 +128,7 @@ def main():
         os.chdir(tmp)
         for vm, fp in zip((151,152),sys.argv[2:]):
             pin(vm,fp)
-        relay(sys.argv[1]=="--relay")
+        relay(sys.argv[1]!="--check", bounded=sys.argv[1]=="--bounded")
 
 if __name__=="__main__":
     try:
