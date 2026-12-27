@@ -46,6 +46,12 @@ Manual invocation after approval is `/usr/local/bin/perl /usr/local/libexec/cpan
 
 One report per dispatch invocation. If any outcome is ambiguous, keep the local sent history and attempt markers. Never automatically retry inflight. Stop by removing the dispatch cron line first, then remove the other pilot lines. Preserve the files for reconciliation. Local success does not establish public listing.
 
+## Manual five-report pilot
+
+Use only after content review and explicit approval of all five reports. Check the existing sender locally and exclude concurrent senders. From a root-owned 0700 temporary directory run `guest.pl pilot MANIFEST_SHA256` with a 0600 root-owned file named `approved.once`. Its first line is the reviewed send-batch.pl SHA256. The next five lines are explicitly approved report SHA256 values in submission order. Never populate approvals from untrusted staging. The manifest digest covers just the five sorted lowercase report hashes with LF after each. The exact staged set must match.
+
+Pilot consumes the temporary file after preflight. Each child checks its single approved digest, rechecks the sender digest and runs the existing dispatch checks. A failure can leave a partially completed batch. Never retry automatically. Inspect incoming, inflight, sent and attempt markers first. Neither cron nor the persistent approval file is configured by this mode.
+
 ## Fixture test
 
 Run `python3 test-local.py` as an unprivileged Linux user with Perl and /usr/lib/openssh/sftp-server. It uses temporary directories, substituted UID operations, OpenSSH direct mode and a local stub sender. No live SSH login, FreeBSD account transition, cron schedule or external post is tested.
