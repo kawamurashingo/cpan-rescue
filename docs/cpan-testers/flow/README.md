@@ -2,6 +2,10 @@
 
 These programs are for the VM 151 / VM 152 reference installation. They do not use QEMU Guest Agent. A dry run reads the two SFTP indexes, without moving report bodies or changing queues. No cron job or permission to publish is installed by downloading these files.
 
+## Optional VM 151 count-only audit
+
+Run [install-audit.pl](install-audit.pl) with --check as FreeBSD root. After checking the counts, --install adds a separate /usr/local/libexec/cpan-audit.pl and /etc/cron.d/cpan-audit at minutes 12,27,42,57. Keep the ledger schedule. Do not also schedule review. --disable removes only the matching audit schedule. Check /var/log/messages for cpan-audit. The job logs aggregate counts and status, never approvals or report text. MANUAL_REVIEW means at least one report awaits review, even if zero keywords matched. An empty result is EMPTY. Nonzero exit means investigate. Run review, classify and focus separately on the pinned batch before considering any submission.
+
 ## VM 152 limited export pilot
 
 Run [install-export.pl](install-export.pl) on the smoker as root with --check. Inspect retained, limit and max_add. The --install option adds up to five snapshots immediately, then schedules publish-limited at minutes 02,17,32,47. The pinned guest verifies retained digests before each update. At 15 retained blobs (including sent and staged) it refreshes only the catalog. This is a trial storage budget, independent of VM 151 pending slots. It does not remove files or replenish capacity when reports are sent. Never schedule the uncapped publish mode. Monitor /var/log/messages for cpan-export and check catalog.v1 mtime. --disable removes only the matching schedule. Do not manually run publish while scheduled.
