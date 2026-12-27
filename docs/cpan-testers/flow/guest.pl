@@ -8,9 +8,9 @@ use Digest::SHA qw(sha256_hex);
 use File::Temp qw(tempfile);
 use IO::Handle;
 my ($mode,$manifest)=@ARGV;
-die "usage: guest.pl inventory|catalog|publish|history|ledger|review|inspect|dispatch or classify|focus|pilot MANIFEST_SHA256\n"
+die "usage: guest.pl inventory|catalog|publish|export-check|publish-limited|history|ledger|review|inspect|dispatch or classify|focus|pilot MANIFEST_SHA256\n"
     unless (@ARGV==2 && ($mode eq "classify" || $mode eq "focus" || $mode eq "pilot") && $manifest =~ /\A[a-f0-9]{64}\z/)
-        || @ARGV==1 && $mode =~ /\A(?:inventory|catalog|publish|history|ledger|review|inspect|dispatch)\z/;
+        || @ARGV==1 && $mode =~ /\A(?:inventory|catalog|publish|export-check|publish-limited|history|ledger|review|inspect|dispatch)\z/;
 my $smoke="/home/cpansmoke/reports";
 my $sender="/home/cpansend";
 my $export="/var/cpan-sftp/export";
@@ -18,6 +18,8 @@ my $drop="/var/cpan-sftp/drop";
 my $platform="amd64-freebsd-thread-multi 15.1-release-p6";
 my $cap=262144;
 my $batch=5;
+my $export_cap=15; # all retained blobs, including already transferred reports
+my $budget=$mode eq "publish" ? $batch : 0;
 my $hex=qr/[a-f0-9]{64}/;
 umask 0077;
 $|=1;
@@ -108,7 +110,7 @@ sub inventory {
         if ($seen{$key}++) { ++$dups; next }
         if ($out) {
             my $size=0;
-            if ($mode eq "publish" && !$known->{$sha} && $published<$batch) {
+            if ($published<$budget && !$known->{$sha}) {
                 $size=length($data);
                 ++$published;
             }
@@ -459,6 +461,24 @@ if ($mode eq "pilot") {
     my $gid=getgrnam("cpanpull");
     die "group\n" unless $gid;
     my %known=map { /\A($hex)\.blob\z/ ? ($1=>1) : () } entries($export);
+    if ($mode eq "publish-limited" || $mode eq "export-check") {
+        my $count=scalar keys %known;
+        die "HOLD: too many retained blobs\n" if $count>$export_cap;
+        for my $name (entries($export)) {
+            next if $name eq "catalog.v1";
+            die "HOLD: unexpected export entry\n" unless $name =~ /\A($hex)\.blob\z/;
+            my $digest=$1;
+            die "HOLD: retained blob mismatch\n"
+                unless sha256_hex(readfile("$export/$name",$cap,1)) eq $digest;
+        }
+        my $room=$export_cap-$count;
+        $budget=$room<$batch ? $room : $batch;
+        print "retained=$count limit=$export_cap max_add=$budget\n";
+        if ($mode eq "export-check") {
+            inventory(0,{});
+            exit 0;
+        }
+    }
     my $pipe=worker(sub { inventory(1,\%known) });
     my ($index,$added)=("",0);
     while (my $row=<$pipe>) {
@@ -466,7 +486,7 @@ if ($mode eq "pilot") {
         my ($key,$sha,$size)=($1,$2,$3);
         die "limit\n" if $size>$cap || length($index)>8_000_000;
         if ($size) {
-            die "unexpected content\n" if $mode ne "publish" || ++$added>$batch;
+            die "unexpected content\n" if ++$added>$budget;
             my $n=read($pipe,my $buf,$size);
             die "short read\n" unless defined $n && $n==$size && sha256_hex($buf) eq $sha;
             save($export,"$sha.blob",$buf,$gid,0);
