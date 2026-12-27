@@ -8,8 +8,8 @@ use Digest::SHA qw(sha256_hex);
 use File::Temp qw(tempfile);
 use IO::Handle;
 my ($mode,$manifest)=@ARGV;
-die "usage: guest.pl inventory|catalog|publish|history|ledger|review|inspect|dispatch or classify MANIFEST_SHA256\n"
-    unless (@ARGV==2 && $mode eq "classify" && $manifest =~ /\A[a-f0-9]{64}\z/)
+die "usage: guest.pl inventory|catalog|publish|history|ledger|review|inspect|dispatch or classify|focus MANIFEST_SHA256\n"
+    unless (@ARGV==2 && ($mode eq "classify" || $mode eq "focus") && $manifest =~ /\A[a-f0-9]{64}\z/)
         || @ARGV==1 && $mode =~ /\A(?:inventory|catalog|publish|history|ledger|review|inspect|dispatch)\z/;
 my $smoke="/home/cpansmoke/reports";
 my $sender="/home/cpansend";
@@ -225,10 +225,13 @@ sub dispatch {
 my $hint=qr{(?:\@|/home/|/root/|password|secret|token|api[_-]?key|authorization|private key|(?:10|127|192\.168|172\.(?:1[6-9]|2\d|3[01]))\.\d)}i;
 # Private review only. Supply up to five expected digests on stdin.
 # Redirect stdout to a fresh root-only file; stderr has no report text.
-sub inspect {
+sub private_output {
     my @out=stat STDOUT;
     die "need empty private output\n" unless @out && -f _ && $out[3]==1
         && $out[4]==0 && !($out[2]&0077) && !$out[7];
+}
+sub inspect {
+    private_output();
     become("cpanpush");
     my (%want,@reports);
     while (my $line=<STDIN>) {
@@ -266,8 +269,11 @@ sub inspect {
 }
 
 # Manifest = SHA256 of sorted lowercase report digests, each ending in LF.
-# Only counts leave the guest's report reader. Hints are not approvals.
+# focus writes unredacted lines only to a protected file. Hints are not approvals.
 sub classify {
+    my $focus=($mode eq "focus");
+    private_output() if $focus;
+    my @preview;
     become("cpanpush");
     my (@ids,@summary);
     for my $file (entries($drop)) {
@@ -278,8 +284,11 @@ sub classify {
         my ($id,$sha,$dist)=parse($raw,1);
         die "report mismatch\n" unless $key eq $id && $digest eq $sha;
         push @ids,"$sha\n";
-        my %counts;
+        my (%counts,%keywords);
+        my $number=0;
+        push @preview,"\n=== $dist ===\n" if $focus;
         for my $line (split /\n/,$raw) {
+            ++$number;
             my $rest=$line;
             my $build=($rest =~ s{/home/cpansmoke/\.cpan/build/}{}g);
             my @hints;
@@ -290,19 +299,47 @@ sub classify {
             my $old=($line =~ $hint);
             $counts{flagged}++ if $old;
             $counts{$_}++ for @hints;
+            if ($focus && (@hints || ($old && (!$build || $rest =~ $hint)))) {
+                my $safe=$line;
+                $safe =~ s/([^\x20-\x7e])/sprintf("\\x%02X",ord $1)/ge;
+                my $tag=@hints ? join(",",@hints) : "other";
+                push @preview,"[$tag] line $number: $safe\n";
+                if (grep { $_ eq "secret" } @hints) {
+                    my %labels;
+                    for my $word (qw(password passwd secret token authorization bearer)) {
+                        $labels{$word}=1 if $rest =~ /\Q$word\E/i;
+                    }
+                    $labels{api_key}=1 if $rest =~ /api[_-]?key/i;
+                    $labels{private_key}=1 if $rest =~ /private key/i;
+                    $labels{url_credentials}=1 if $rest =~ m{://[^/\s:]+:[^/\s]+@};
+                    $keywords{$_}++ for keys %labels;
+                }
+            }
             if (@hints) { ++$counts{$old ? "review" : "extra"} }
             elsif ($build && $rest !~ $hint) { ++$counts{build_only} }
             elsif ($old) { ++$counts{other} }
+        }
+        if ($focus) {
+            my $labels=join(" ",map { "$_=$keywords{$_}" } sort keys %keywords);
+            push @summary,"$dist keywords: ".($labels || "none")."\n";
+            next;
         }
         push @summary, "$dist ".join(" ",map { "$_=".($counts{$_}||0) }
             qw(flagged build_only other review extra secret email home ip))."\n";
     }
     die "changed batch\n" unless @ids && sha256_hex(join("",sort @ids)) eq $manifest;
+    if ($focus) {
+        print STDOUT @preview or die "output\n";
+        close STDOUT or die "close\n";
+        print STDERR @summary;
+        print STDERR "Private lines only in preview. No approval or submission.\n";
+        return;
+    }
     print @summary;
     print "Counts only. No approval or submission.\n";
 }
 
-if ($mode eq "classify") {
+if (($mode eq "classify" || $mode eq "focus")) {
     classify();
 } elsif ($mode eq "inspect") {
     inspect();
