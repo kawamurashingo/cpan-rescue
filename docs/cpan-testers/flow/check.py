@@ -4,6 +4,7 @@ import codecs
 import json
 import re
 import signal
+import sys
 import time
 import urllib.error
 import urllib.parse
@@ -12,6 +13,8 @@ import urllib.request
 TARGETS = dict(zip(
     ("utf8-all", "true", "syntax", "subroutines", "strictures"),
     ("0.027", "v1.0.2", "0.004", "0.001", "2.000006")))
+SECOND = {"perl-ldap": "0.68", "podlators": "v6.1.1", "smallnum": "1.02",
+          "prefork": "1.05", "podlinkcheck": "15"}
 ANCHOR = "f75fd82a-0197-11f2-9d90-c937b3200ca6"
 URL = "https://api.cpantesters.org/v3/summary?" + urllib.parse.urlencode(
     dict(osname="freebsd", perl="5.42.3", grade="pass", since="2026-12-27T01:45:00Z"))
@@ -55,17 +58,25 @@ def records(response, stats):
             raise ValueError("partial or oversized object")
 
 
-def candidate(row):
+def candidate(row, second=False):
     dist = row.get("dist")
-    return (isinstance(dist, str) and dist in TARGETS and row.get("version") == TARGETS[dist]
+    anchor = str(row.get("guid")).lower() == ANCHOR
+    if second and not anchor:
+        targets = SECOND
+        window = r"2026-12-27T(?:0[3-9]|1[0-5]):[0-5][0-9]:[0-5][0-9]Z"
+    else:
+        targets = {"true": TARGETS["true"]} if anchor else TARGETS
+        window = r"2026-12-27T0(?:1:(?:4[5-9]|5[0-9])|2:0[0-5]):[0-5][0-9]Z"
+    return (isinstance(dist, str) and dist in targets and row.get("version") == targets[dist]
             and str(row.get("grade")).lower() == "pass" and row.get("perl") == "5.42.3"
             and row.get("platform") == "amd64-freebsd-thread-multi"
             and row.get("osvers") == "15.1-release-p6"
-            and re.fullmatch(r"2026-12-27T0(?:1:(?:4[5-9]|5[0-9])|2:0[0-5]):[0-5]\dZ", str(row.get("date")))
+            and re.fullmatch(window, str(row.get("date")))
             and re.fullmatch(r"[\da-fA-F]{8}(?:-[\da-fA-F]{4}){3}-[\da-fA-F]{12}", str(row.get("guid")), re.ASCII))
 
 
-def main():
+def main(second=False):
+    selected = SECOND if second else TARGETS
     stats = dict(bytes=0, rows=0)
     found = {}
     started = time.monotonic()
@@ -84,9 +95,10 @@ def main():
         with urllib.request.urlopen(URL, timeout=30) as response:
             print("HTTP", response.status, flush=True)
             for row in records(response, stats):
-                if candidate(row):
+                if candidate(row, second):
                     found[row["guid"].lower()] = row
-                    if ANCHOR in found and len({r["dist"] for r in found.values()}) == len(TARGETS):
+                    ref = found.get(ANCHOR, {}).get("reporter")
+                    if ref and selected.keys() <= {r["dist"] for r in found.values() if r.get("reporter") == ref}:
                         status = "all five candidates seen"
                         break
     except urllib.error.HTTPError as exc:
@@ -100,7 +112,7 @@ def main():
     print(status, "| rows:", stats["rows"])
     anchor = found.get(ANCHOR, {})
     ref = anchor.get("reporter") if anchor.get("dist") == "true" else None
-    for dist in TARGETS:
+    for dist in selected:
         matches = [(key, r) for key, r in found.items() if r["dist"] == dist]
         if not matches:
             print(dist, "UNCONFIRMED")
@@ -111,4 +123,6 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:] not in ([], ["--second"]):
+        sys.exit("usage: check.py [--second]")
+    main(bool(sys.argv[1:]))
