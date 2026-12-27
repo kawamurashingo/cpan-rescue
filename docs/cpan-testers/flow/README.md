@@ -76,6 +76,10 @@ Use only after content review and explicit approval of all five reports. Check t
 
 Pilot consumes the temporary file after preflight. Each child checks its single approved digest, rechecks the sender digest and runs the existing dispatch checks. A failure can leave a partially completed batch. Never retry automatically. Inspect incoming, inflight, sent and attempt markers first. Neither cron nor the persistent approval file is configured by this mode.
 
+## Read-only staged archive comparison
+
+On VM 151 run the new guest.pl with `reconcile` separately from the installed scheduler. It checks staged files as cpanpush, compares the distribution keys and full SHA256 digests against the locked sent history as cpansend, and reports exact, pending and ambiguous counts. A changed copy of an already-sent distribution or ambiguous archive is a hold. This comparison neither authorizes deletion nor changes the queues. It does not verify VM 152 export blobs.
+
 ## Fixture test
 
 Run `python3 test-local.py` as an unprivileged Linux user with Perl and /usr/lib/openssh/sftp-server. It uses temporary directories, substituted UID operations, OpenSSH direct mode and a local stub sender. No live SSH login, FreeBSD account transition, cron schedule or external post is tested.
