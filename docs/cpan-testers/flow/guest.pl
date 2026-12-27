@@ -8,8 +8,8 @@ use Digest::SHA qw(sha256_hex);
 use File::Temp qw(tempfile);
 use IO::Handle;
 my ($mode,$manifest)=@ARGV;
-die "usage: guest.pl inventory|catalog|publish|history|ledger|review|inspect|dispatch or classify|focus MANIFEST_SHA256\n"
-    unless (@ARGV==2 && ($mode eq "classify" || $mode eq "focus") && $manifest =~ /\A[a-f0-9]{64}\z/)
+die "usage: guest.pl inventory|catalog|publish|history|ledger|review|inspect|dispatch or classify|focus|pilot MANIFEST_SHA256\n"
+    unless (@ARGV==2 && ($mode eq "classify" || $mode eq "focus" || $mode eq "pilot") && $manifest =~ /\A[a-f0-9]{64}\z/)
         || @ARGV==1 && $mode =~ /\A(?:inventory|catalog|publish|history|ledger|review|inspect|dispatch)\z/;
 my $smoke="/home/cpansmoke/reports";
 my $sender="/home/cpansend";
@@ -162,11 +162,17 @@ sub disk {
 # Only an operator-owned list of exact reviewed digests can allow a submission.
 # Keep the list small. The SFTP accounts cannot create or modify approvals.
 sub dispatch {
+    my ($once,$pin)=@_;
     my $allow="/etc/cpan-relay.approved";
-    my @st=lstat $allow;
-    die "HOLD: no protected approvals\n" unless @st && -f _ && $st[4]==0 && !($st[2]&0077);
-    my @allowed=split /\n/,readfile($allow,16384,1);
-    die "approval format\n" if !@allowed || grep { !/\A$hex\z/ } @allowed;
+    my @allowed;
+    if (defined $once) {
+        @allowed=($once);
+    } else {
+        my @st=lstat $allow;
+        die "HOLD: no protected approvals\n" unless @st && -f _ && $st[4]==0 && !($st[2]&0077);
+        @allowed=split /\n/,readfile($allow,16384,1);
+        die "approval format\n" if !@allowed || grep { !/\A$hex\z/ } @allowed;
+    }
     my %allow=map { $_=>1 } @allowed;
     my $pipe=worker(sub {
         become("cpanpush");
@@ -199,10 +205,14 @@ sub dispatch {
         ($data,$key,$digest,$dist)=($bytes,$k,$s,$d);
     }
     finished($pipe);
-    unless (defined $data) { print "No new approved report\n"; return }
+    unless (defined $data) { die "HOLD: missing or previously sent\n" if defined $once; print "No new approved report\n"; return }
     my $send="$sender/send-batch.pl";
     my @s=lstat $send;
     die "sender metadata\n" unless @s && -f _ && $s[4]==$> && ($s[2]&0777)==0700 && $s[7]==1496;
+    if (defined $once) {
+        die "HOLD: sender changed\n" unless sha256_hex(readfile($send,1496,1)) eq $pin;
+        print "Dispatching $dist\n";
+    }
     my $name="pass.$dist.amd64-freebsd-thread-multi.15.1-release-p6.".time.".$$.rpt";
     my $mark=".relay-attempt-$key";
     my ($fh,$tmp)=tempfile(".verified-XXXXXXXX",DIR=>$sender,UNLINK=>1);
@@ -336,10 +346,40 @@ sub classify {
         return;
     }
     print @summary;
-    print "Counts only. No approval or submission.\n";
+    print $mode eq "pilot" ? "Batch preflight passed\n" : "Counts only. No approval or submission.\n";
 }
 
-if (($mode eq "classify" || $mode eq "focus")) {
+# Manual pilot: a temporary protected list, never the cron approval file.
+sub pilot {
+    my @dir=stat ".";
+    my @st=lstat "approved.once";
+    die "private directory and list required\n" unless @dir && $dir[4]==0 && !($dir[2]&0077)
+        && @st && -f _ && $st[4]==0 && ($st[2]&0777)==0600;
+    my @list=split /\n/,readfile("approved.once",512,1);
+    my $pin=shift @list;
+    die "approval list\n" unless defined($pin) && $pin =~ /\A$hex\z/ && @list==$batch
+        && !(grep { !/\A$hex\z/ } @list)
+        && sha256_hex(join("",map { "$_\n" } sort @list)) eq $manifest;
+    my %unique=map { $_=>1 } @list;
+    die "duplicate approval\n" unless keys(%unique)==$batch;
+    my $check=fork();
+    die "fork\n" unless defined $check;
+    if (!$check) { classify(); exit 0 }
+    die "HOLD: preflight failed\n" unless waitpid($check,0)==$check && $?==0;
+    unlink "approved.once" or die "cannot consume approvals\n";
+    my $n=0;
+    for my $sha (@list) {
+        my $pid=fork();
+        die "fork\n" unless defined $pid;
+        if (!$pid) { dispatch($sha,$pin); exit 0 }
+        die "HOLD: inspect queues before any further action\n" unless waitpid($pid,0)==$pid && $?==0;
+        ++$n;
+        print "Verified $n/$batch\n";
+    }
+}
+if ($mode eq "pilot") {
+    pilot();
+} elsif ($mode eq "classify" || $mode eq "focus") {
     classify();
 } elsif ($mode eq "inspect") {
     inspect();
