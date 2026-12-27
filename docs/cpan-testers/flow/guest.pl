@@ -255,20 +255,26 @@ if ($mode eq "dispatch") {
         for my $n (entries($drop)) {
             next unless $n =~ /\A($hex)-($hex)\.ready\z/;
             my ($k,$s)=($1,$2);
-            my ($id,$sha)=parse(readfile("$drop/$n",$cap,1),1);
+            my ($id,$sha,$dist)=parse(readfile("$drop/$n",$cap,1),1);
             die "invalid ready file\n" unless $id eq $k && $sha eq $s;
-            print "$id $sha\n";
+            print "$id $sha $dist\n";
         }
     });
     become("cpansend");
     disk($sender);
     my $seen=history();
     my ($new,$dup)=(0,0);
+    my @preview;
     while (my $row=<$pipe>) {
-        die "row\n" unless $row =~ /\A($hex) ($hex)\n\z/;
-        if ($seen->{$1}++) { ++$dup } else { ++$new; print "candidate $2\n" if $new<=5 && -t STDOUT }
+        die "row\n" unless $row =~ /\A($hex) ($hex) ([A-Za-z0-9][A-Za-z0-9.+_-]{0,149})\n\z/;
+        my ($key,$digest,$dist)=($1,$2,$3);
+        die "name mismatch\n" unless sha256_hex(lc $dist) eq $key;
+        if ($seen->{$key}++) { ++$dup; next }
+        ++$new;
+        push @preview,"candidate $digest $dist\n" if $new<=$batch;
     }
     finished($pipe);
+    print @preview if -t STDOUT;
     print "new=$new duplicate=$dup no queue changes or submission\n";
 } else {
     disk($export);
