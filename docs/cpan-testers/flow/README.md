@@ -2,6 +2,10 @@
 
 These programs are for the VM 151 / VM 152 reference installation. They do not use QEMU Guest Agent. A dry run reads the two SFTP indexes, without moving report bodies or changing queues. No cron job or permission to publish is installed by downloading these files.
 
+## VM 152 limited export pilot
+
+Run [install-export.pl](install-export.pl) on the smoker as root with --check. Inspect retained, limit and max_add. The --install option adds up to five snapshots immediately, then schedules publish-limited at minutes 02,17,32,47. The pinned guest verifies retained digests before each update. At 15 retained blobs (including sent and staged) it refreshes only the catalog. This is a trial storage budget, independent of VM 151 pending slots. It does not remove files or replenish capacity when reports are sent. Never schedule the uncapped publish mode. Monitor /var/log/messages for cpan-export and check catalog.v1 mtime. --disable removes only the matching schedule. Do not manually run publish while scheduled.
+
 ## VM 151 ledger-only scheduler
 
 Run [install-ledger.pl](install-ledger.pl) as FreeBSD root with --check first. Run --install only after preflight succeeds. It checks for conflicting cron entries, verifies the pinned 161b18f guest.pl, runs history, refreshes sent.v1, then creates /etc/cron.d/cpan-ledger. Do not also add the example ledger line. Check /var/log/messages for cpan-ledger and the timestamp on /var/cpan-sftp/drop/sent.v1. The schedule runs at 00,15,30,45 and never invokes the sender. --disable removes only the matching cron file. If queues are nonempty the refresh fails, leaving the last ledger in place. Review failures before relying on the index.
@@ -30,7 +34,7 @@ Run publish on 152, then --relay on the host, then review on 151. The host check
 
 Use `--check` first. It reports staged_sent (retained staged keys also in the ledger), pending (all staged keys absent from the ledger), slots and pending_outside_catalog. A zero already_staged count does not mean drop is empty. Incomplete .part-* files and duplicate or invalid .ready entries stop inspection. Preserve them for manual reconciliation.
 
-For recurring host jobs, use `--bounded` to limit the total pending count to five across runs with a single host writer. The legacy --relay limit applies only per invocation. Classify, focus and pilot now exclude previously sent keys using local sender history before matching the pending manifest. No staging files are removed. The host limit does not constrain VM 152 export growth. Keep publish manual until retention and monitoring are in place. No job here authorizes public submissions.
+For recurring host jobs, use `--bounded` to limit the total pending count to five across runs with a single host writer. The legacy --relay limit applies only per invocation. Classify, focus and pilot now exclude previously sent keys using local sender history before matching the pending manifest. No staging files are removed. The host limit does not constrain VM 152 export growth. Use the limited export pilot above for scheduling. No job here authorizes public submissions.
 
 ## Optional scheduling after live checks
 
@@ -41,7 +45,7 @@ Use root-owned, non-writable paths. Install guest.pl at /usr/local/libexec/cpan-
 0,15,30,45 * * * * root /usr/local/bin/perl /usr/local/libexec/cpan-relay.pl ledger
 10,25,40,55 * * * * root /usr/local/bin/perl /usr/local/libexec/cpan-relay.pl review
 # VM 152
-# 2,17,32,47 * * * * root /usr/local/bin/perl /usr/local/libexec/cpan-relay.pl publish
+# 2,17,32,47 * * * * root /usr/local/bin/perl /usr/local/libexec/cpan-relay.pl publish-limited
 # Proxmox only. Replace both placeholders with independently verified fingerprints.
 6,21,36,51 * * * * root /usr/bin/python3 /usr/local/sbin/cpan-relay.py --bounded SHA256:FP151 SHA256:FP152
 ~~~
