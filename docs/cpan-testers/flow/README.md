@@ -2,6 +2,12 @@
 
 These programs are for the VM 151 / VM 152 reference installation. They do not use QEMU Guest Agent. A dry run reads the two SFTP indexes, without moving report bodies or changing queues. No cron job or permission to publish is installed by downloading these files.
 
+## PVE-only schedule installer
+
+Use [install-pve.py](install-pve.py) on PVE as root with the verified relay.py from 161b18f. Run `python3 -I install-pve.py --check RELAY_FILE FP151 FP152` then replace --check with --install to enable the job. Both verify the relay digest and run a read-only SFTP check. The installer checks common cron locations for conflicts, not arbitrary wrappers or systemd timers. Do not also install the example host job below.
+
+The job in /etc/cron.d/cpan-relay runs at minutes 06, 21, 36 and 51, logs to the cpan-relay journal tag and runs only --bounded. Check `journalctl -t cpan-relay -n 10 --no-pager`. To remove that schedule run `python3 -I install-pve.py --disable`. The relay file, keys, guest snapshots and any running job remain untouched. This job neither refreshes guest indexes nor submits reports.
+
 ## First run
 
 Use reviewed copies pinned to a Git commit, verify the SHA-256 on each machine, and run from a directory protected from test accounts. Guest modes require FreeBSD root for the initial privilege separation. The host requires Python 3, OpenSSH and the existing pair of transfer keys. Keep both pinned ED25519 **server** fingerprints separately from the client keys. Do not trust a new network fingerprint automatically.
