@@ -7,9 +7,10 @@ use POSIX qw(setgid setuid);
 use Digest::SHA qw(sha256_hex);
 use File::Temp qw(tempfile);
 use IO::Handle;
-my ($mode)=@ARGV;
-die "usage: guest.pl inventory|catalog|publish|history|ledger|review|inspect|dispatch\n"
-    unless @ARGV==1 && $mode =~ /\A(?:inventory|catalog|publish|history|ledger|review|inspect|dispatch)\z/;
+my ($mode,$manifest)=@ARGV;
+die "usage: guest.pl inventory|catalog|publish|history|ledger|review|inspect|dispatch or classify MANIFEST_SHA256\n"
+    unless (@ARGV==2 && $mode eq "classify" && $manifest =~ /\A[a-f0-9]{64}\z/)
+        || @ARGV==1 && $mode =~ /\A(?:inventory|catalog|publish|history|ledger|review|inspect|dispatch)\z/;
 my $smoke="/home/cpansmoke/reports";
 my $sender="/home/cpansend";
 my $export="/var/cpan-sftp/export";
@@ -221,6 +222,7 @@ sub dispatch {
     print "Local sent copy verified; public listing unconfirmed\n";
 }
 
+my $hint=qr{(?:\@|/home/|/root/|password|secret|token|api[_-]?key|authorization|private key|(?:10|127|192\.168|172\.(?:1[6-9]|2\d|3[01]))\.\d)}i;
 # Private review only. Supply up to five expected digests on stdin.
 # Redirect stdout to a fresh root-only file; stderr has no report text.
 sub inspect {
@@ -245,7 +247,7 @@ sub inspect {
         my $n=0;
         for my $line (split /\n/,$raw) {
             ++$n;
-            push @flags,$n if $line =~ m{(?:\@|/home/|/root/|password|secret|token|api[_-]?key|authorization|private key|(?:10|127|192\.168|172\.(?:1[6-9]|2\d|3[01]))\.\d)}i;
+            push @flags,$n if $line =~ $hint;
         }
         my $size=length $raw;
         $raw =~ s/([^\x20-\x7e\n])/sprintf("\\x%02X",ord $1)/ge;
@@ -263,7 +265,46 @@ sub inspect {
     print STDERR "Private preview only. No approval or submission.\n";
 }
 
-if ($mode eq "inspect") {
+# Manifest = SHA256 of sorted lowercase report digests, each ending in LF.
+# Only counts leave the guest's report reader. Hints are not approvals.
+sub classify {
+    become("cpanpush");
+    my (@ids,@summary);
+    for my $file (entries($drop)) {
+        next unless $file =~ /\.ready\z/;
+        die "unexpected entry\n" unless $file =~ /\A($hex)-($hex)\.ready\z/ && @ids<$batch;
+        my ($key,$digest)=($1,$2);
+        my $raw=readfile("$drop/$file",$cap,1);
+        my ($id,$sha,$dist)=parse($raw,1);
+        die "report mismatch\n" unless $key eq $id && $digest eq $sha;
+        push @ids,"$sha\n";
+        my %counts;
+        for my $line (split /\n/,$raw) {
+            my $rest=$line;
+            my $build=($rest =~ s{/home/cpansmoke/\.cpan/build/}{}g);
+            my @hints;
+            push @hints,"secret" if $rest =~ m{password|passwd|secret|token|api[_-]?key|authorization|private key|://[^/\s:]+:[^/\s]+@|bearer\s+}i;
+            push @hints,"email" if $rest =~ /[a-z0-9_.+-]+\@[a-z0-9-]+(?:\.[a-z0-9-]+)+/i;
+            push @hints,"home" if $rest =~ m{/(?:home|root|Users)/}i;
+            push @hints,"ip" if $rest =~ /(?<![\d.])(?:192\.168|172\.(?:1[6-9]|2\d|3[01]))\.\d{1,3}\.\d{1,3}(?![\d.])|(?<![\d.])(?:10|127)\.\d{1,3}\.\d{1,3}\.\d{1,3}(?![\d.])/;
+            my $old=($line =~ $hint);
+            $counts{flagged}++ if $old;
+            $counts{$_}++ for @hints;
+            if (@hints) { ++$counts{$old ? "review" : "extra"} }
+            elsif ($build && $rest !~ $hint) { ++$counts{build_only} }
+            elsif ($old) { ++$counts{other} }
+        }
+        push @summary, "$dist ".join(" ",map { "$_=".($counts{$_}||0) }
+            qw(flagged build_only other review extra secret email home ip))."\n";
+    }
+    die "changed batch\n" unless @ids && sha256_hex(join("",sort @ids)) eq $manifest;
+    print @summary;
+    print "Counts only. No approval or submission.\n";
+}
+
+if ($mode eq "classify") {
+    classify();
+} elsif ($mode eq "inspect") {
     inspect();
 } elsif ($mode eq "dispatch") {
     dispatch();
