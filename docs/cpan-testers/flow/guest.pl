@@ -8,8 +8,8 @@ use Digest::SHA qw(sha256_hex);
 use File::Temp qw(tempfile);
 use IO::Handle;
 my ($mode)=@ARGV;
-die "usage: guest.pl inventory|catalog|publish|history|ledger|review|dispatch\n"
-    unless @ARGV==1 && $mode =~ /\A(?:inventory|catalog|publish|history|ledger|review|dispatch)\z/;
+die "usage: guest.pl inventory|catalog|publish|history|ledger|review|inspect|dispatch\n"
+    unless @ARGV==1 && $mode =~ /\A(?:inventory|catalog|publish|history|ledger|review|inspect|dispatch)\z/;
 my $smoke="/home/cpansmoke/reports";
 my $sender="/home/cpansend";
 my $export="/var/cpan-sftp/export";
@@ -221,7 +221,51 @@ sub dispatch {
     print "Local sent copy verified; public listing unconfirmed\n";
 }
 
-if ($mode eq "dispatch") {
+# Private review only. Supply up to five expected digests on stdin.
+# Redirect stdout to a fresh root-only file; stderr has no report text.
+sub inspect {
+    my @out=stat STDOUT;
+    die "need empty private output\n" unless @out && -f _ && $out[3]==1
+        && $out[4]==0 && !($out[2]&0077) && !$out[7];
+    become("cpanpush");
+    my (%want,@reports);
+    while (my $line=<STDIN>) {
+        chomp $line;
+        die "digest list\n" unless $line =~ /\A$hex\z/ && !$want{$line}++ && keys(%want)<=$batch;
+    }
+    die "empty list\n" unless %want;
+    for my $file (entries($drop)) {
+        next unless $file =~ /\A($hex)-($hex)\.ready\z/;
+        my ($key,$digest)=($1,$2);
+        next unless exists $want{$digest};
+        my $raw=readfile("$drop/$file",$cap,1);
+        my ($id,$sha,$dist)=parse($raw,1);
+        die "unexpected report\n" unless $key eq $id && $digest eq $sha && delete $want{$digest};
+        my @flags;
+        my $n=0;
+        for my $line (split /\n/,$raw) {
+            ++$n;
+            push @flags,$n if $line =~ m{(?:\@|/home/|/root/|password|secret|token|api[_-]?key|authorization|private key|(?:10|127|192\.168|172\.(?:1[6-9]|2\d|3[01]))\.\d)}i;
+        }
+        my $size=length $raw;
+        $raw =~ s/([^\x20-\x7e\n])/sprintf("\\x%02X",ord $1)/ge;
+        my $number=0;
+        push @reports,["$dist bytes=$size flagged_lines=".scalar(@flags),
+            "=== $dist SHA256=$sha ===\nCheck original lines: ".join(",",@flags)."\n".
+            join("",map { sprintf("%6d  %s\n",++$number,$_) } split /\n/,$raw,-1)];
+    }
+    die "missing report\n" if %want;
+    for my $r (@reports) {
+        print STDOUT $r->[1],"\n" or die "output\n";
+    }
+    close STDOUT or die "close\n";
+    print STDERR "$_->[0]\n" for @reports;
+    print STDERR "Private preview only. No approval or submission.\n";
+}
+
+if ($mode eq "inspect") {
+    inspect();
+} elsif ($mode eq "dispatch") {
     dispatch();
 } elsif ($mode eq "inventory") {
     disk($smoke);
