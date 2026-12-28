@@ -8,8 +8,8 @@ use Digest::SHA qw(sha256_hex);
 use File::Temp qw(tempfile);
 use IO::Handle;
 my ($mode,$manifest)=@ARGV;
-die "usage: guest.pl inventory|catalog|publish|export-check|export-proof|publish-limited|history|ledger|review|reconcile|audit|inspect|dispatch or classify|focus|pilot MANIFEST_SHA256\n"
-    unless (@ARGV==2 && ($mode eq "classify" || $mode eq "focus" || $mode eq "pilot") && $manifest =~ /\A[a-f0-9]{64}\z/)
+die "usage: guest.pl inventory|catalog|publish|export-check|export-proof|publish-limited|history|ledger|review|reconcile|audit|inspect|dispatch or classify|focus|pilot|retire-check|retire MANIFEST_SHA256\n"
+    unless (@ARGV==2 && ($mode eq "classify" || $mode eq "focus" || $mode eq "pilot" || $mode eq "retire-check" || $mode eq "retire") && $manifest =~ /\A[a-f0-9]{64}\z/)
         || @ARGV==1 && $mode =~ /\A(?:inventory|catalog|publish|export-check|export-proof|publish-limited|history|ledger|review|reconcile|audit|inspect|dispatch)\z/;
 my $smoke="/home/cpansmoke/reports";
 my $sender="/home/cpansend";
@@ -18,7 +18,7 @@ my $drop="/var/cpan-sftp/drop";
 my $platform="amd64-freebsd-thread-multi 15.1-release-p6";
 my $cap=262144;
 my $batch=5;
-my $export_cap=15; # all retained blobs, including already transferred reports
+my $export_cap=15; # active blobs only. Private archives take additional disk space.
 my $budget=$mode eq "publish" ? $batch : 0;
 my $hex=qr/[a-f0-9]{64}/;
 umask 0077;
@@ -88,7 +88,7 @@ sub save {
     } or do { my $e=$@; unlink $tmp; die $e };
 }
 sub inventory {
-    my ($out,$known)=@_;
+    my ($out,$known,$skip)=@_;
     become("cpansmoke");
     chdir $smoke or die "reports\n";
     my (%seen,$total,$other,$hold,$dups,$published);
@@ -110,7 +110,7 @@ sub inventory {
         if ($seen{$key}++) { ++$dups; next }
         if ($out) {
             my $size=0;
-            if ($published<$budget && !$known->{$sha}) {
+            if (!$skip->{$key} && $published<$budget && !$known->{$sha}) {
                 $size=length($data);
                 ++$published;
             }
@@ -441,6 +441,63 @@ sub export_proof {
     die "HOLD: missing or changed source\n" if keys %indexed;
     my $sum=sha256_hex(join("",map { "$_\n" } sort keys %$known));
     print "matched=".scalar(keys %$known)." manifest=$sum deleted=0 submitted=0\n";
+    return $catalog;
+}
+
+# A completed archive is also the exclusion list. Refuse incomplete archives
+# during cron. Only an explicit operator command may resume a partial move.
+sub archives {
+    my ($known,$moving)=@_;
+    my %skip;
+    for my $name (entries($export)) {
+        next unless $name =~ /\A\.retired-($hex)\z/;
+        my $id=$1;
+        my $dir="$export/$name";
+        my @st=lstat $dir;
+        die "unsafe archive\n" unless @st && -d _ && $st[4]==$> && ($st[2]&07777)==0700;
+        my %items;
+        for my $file (entries($dir)) {
+            die "archive entry\n" unless $file =~ /\A($hex)\.blob\z/;
+            my $digest=$1;
+            my ($k,$s)=parse(readfile("$dir/$file",$cap,1),1);
+            die "archive conflict\n" if $s ne $digest || $known->{$s} || exists $items{$k};
+            $items{$k}=$s;
+        }
+        my $sum=sha256_hex(join("",map { "$_\n" } sort values %items));
+        if (defined $manifest && $id eq $manifest && $mode =~ /^retire/) {
+            die "already archived\n" if $sum eq $id;
+            $moving->{$_}=1 for values %items;
+            next;
+        }
+        die "HOLD: incomplete archive\n" unless keys(%items)==$export_cap && $sum eq $id;
+        for my $key (keys %items) {
+            die "duplicate archive key\n" if $skip{$key}++;
+        }
+    }
+    return \%skip;
+}
+
+sub retire_set {
+    my ($known,$moving,$gid)=@_;
+    my %all=(%$known,%$moving);
+    die "HOLD: expected full approved set\n" unless keys(%all)==$export_cap &&
+        sha256_hex(join("",map { "$_\n" } sort keys %all)) eq $manifest;
+    my $catalog=export_proof(\%all);
+    print "to_move=".scalar(keys %$known)." already_moved=".scalar(keys %$moving)."\n";
+    return if $mode eq "retire-check";
+    my $dir="$export/.retired-$manifest";
+    die "install archive-aware cron helper first\n" unless $0 eq "/usr/local/libexec/cpan-relay.pl";
+    if (!-d $dir) {
+        mkdir($dir,0700) or die "archive mkdir\n";
+    }
+    for my $sha (sort keys %$known) {
+        my $file="$sha.blob";
+        die "archive collision\n" if lstat "$dir/$file";
+        rename("$export/$file","$dir/$file") or die "move failed\n";
+    }
+    $catalog =~ s/ 1$/ 0/mg;
+    save($export,"catalog.v1",$catalog,$gid,1);
+    print "archived=$export_cap active=0 originals_preserved=1 submitted=0\n";
 }
 
 sub reconcile {
@@ -548,15 +605,22 @@ if ($mode eq "reconcile") {
     my $gid=getgrnam("cpanpull");
     die "group\n" unless $gid;
     my %known=map { /\A($hex)\.blob\z/ ? ($1=>1) : () } entries($export);
-    if ($mode eq "publish-limited" || $mode eq "export-check" || $mode eq "export-proof") {
+    my %moving;
+    my $skip=archives(\%known,\%moving);
+    print "excluded_keys=".scalar(keys %$skip)."\n" if %$skip;
+    if ($mode =~ /^retire/ || $mode eq "publish-limited" || $mode eq "export-check" || $mode eq "export-proof") {
         my $count=scalar keys %known;
         die "HOLD: too many retained blobs\n" if $count>$export_cap;
         for my $name (entries($export)) {
-            next if $name eq "catalog.v1";
+            next if $name eq "catalog.v1" || $name =~ /\A\.retired-$hex\z/;
             die "HOLD: unexpected export entry\n" unless $name =~ /\A($hex)\.blob\z/;
             my $digest=$1;
             die "HOLD: retained blob mismatch\n"
                 unless sha256_hex(readfile("$export/$name",$cap,1)) eq $digest;
+        }
+        if ($mode =~ /^retire/) {
+            retire_set(\%known,\%moving,$gid);
+            exit 0;
         }
         if ($mode eq "export-proof") {
             export_proof(\%known);
@@ -570,14 +634,14 @@ if ($mode eq "reconcile") {
             exit 0;
         }
     }
-    my $pipe=worker(sub { inventory(1,\%known) });
+    my $pipe=worker(sub { inventory(1,\%known,$skip) });
     my ($index,$added)=("",0);
     while (my $row=<$pipe>) {
         die "bad record\n" unless $row =~ /\A($hex) ($hex) ([0-9]{1,6})\n\z/;
         my ($key,$sha,$size)=($1,$2,$3);
         die "limit\n" if $size>$cap || length($index)>8_000_000;
         if ($size) {
-            die "unexpected content\n" if ++$added>$budget;
+            die "unexpected content\n" if $skip->{$key} || ++$added>$budget;
             my $n=read($pipe,my $buf,$size);
             die "short read\n" unless defined $n && $n==$size && sha256_hex($buf) eq $sha;
             save($export,"$sha.blob",$buf,$gid,0);
