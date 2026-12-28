@@ -8,8 +8,8 @@ use Digest::SHA qw(sha256_hex);
 use File::Temp qw(tempfile);
 use IO::Handle;
 my ($mode,$manifest)=@ARGV;
-die "usage: guest.pl inventory|catalog|publish|export-check|export-proof|publish-limited|history|ledger|review|reconcile|triage|audit|inspect|dispatch or classify|focus|classify-new|focus-new|pilot|retire-check|retire MANIFEST_SHA256\n"
-    unless (@ARGV==2 && ($mode eq "classify" || $mode eq "focus" || $mode eq "classify-new" || $mode eq "focus-new" || $mode eq "pilot" || $mode eq "retire-check" || $mode eq "retire") && $manifest =~ /\A[a-f0-9]{64}\z/)
+die "usage: guest.pl inventory|catalog|publish|export-check|export-proof|publish-limited|history|ledger|review|reconcile|triage|audit|inspect|dispatch or classify|focus|classify-new|focus-new|pilot|pilot-new|check-new|retire-check|retire MANIFEST_SHA256\n"
+    unless (@ARGV==2 && ($mode eq "classify" || $mode eq "focus" || $mode eq "classify-new" || $mode eq "focus-new" || $mode eq "pilot" || $mode eq "pilot-new" || $mode eq "check-new" || $mode eq "retire-check" || $mode eq "retire") && $manifest =~ /\A[a-f0-9]{64}\z/)
         || @ARGV==1 && $mode =~ /\A(?:inventory|catalog|publish|export-check|export-proof|publish-limited|history|ledger|review|reconcile|triage|audit|inspect|dispatch)\z/;
 my $smoke="/home/cpansmoke/reports";
 my $sender="/home/cpansend";
@@ -306,7 +306,7 @@ sub verified_holds {
 }
 
 sub classify {
-    my $fresh=$mode eq "focus-new" || $mode eq "classify-new";
+    my $fresh=$mode eq "pilot-new" || $mode eq "check-new" || $mode eq "focus-new" || $mode eq "classify-new";
     # Read authoritative history in a separate worker, never as cpanpush.
     my $history_pipe=worker(sub {
         become("cpansend");
@@ -417,26 +417,45 @@ sub classify {
         return;
     }
     print @summary;
-    print $mode eq "pilot" ? "Batch preflight passed\n" : "Counts only. No approval or submission.\n";
+    print ($mode =~ /\A(?:pilot|pilot-new|check-new)\z/ ? "Batch preflight passed\n" : "Counts only. No approval or submission.\n");
 }
 
 # Manual pilot: a temporary protected list, never the cron approval file.
 sub pilot {
+    my $count=$mode eq "pilot" ? $batch : $batch-1;
     my @dir=stat ".";
     my @st=lstat "approved.once";
     die "private directory and list required\n" unless @dir && $dir[4]==0 && !($dir[2]&0077)
         && @st && -f _ && $st[4]==0 && ($st[2]&0777)==0600;
     my @list=split /\n/,readfile("approved.once",512,1);
     my $pin=shift @list;
-    die "approval list\n" unless defined($pin) && $pin =~ /\A$hex\z/ && @list==$batch
+    die "approval list\n" unless defined($pin) && $pin =~ /\A$hex\z/ && @list==$count
         && !(grep { !/\A$hex\z/ } @list)
         && sha256_hex(join("",map { "$_\n" } sort @list)) eq $manifest;
     my %unique=map { $_=>1 } @list;
-    die "duplicate approval\n" unless keys(%unique)==$batch;
+    die "duplicate approval\n" unless keys(%unique)==$count;
     my $check=fork();
     die "fork\n" unless defined $check;
     if (!$check) { classify(); exit 0 }
     die "HOLD: preflight failed\n" unless waitpid($check,0)==$check && $?==0;
+    if ($mode ne "pilot") {
+        my $verify=fork();
+        die "fork\n" unless defined $verify;
+        if (!$verify) {
+            become("cpansend");
+            my $lock=lockdir($sender);
+            my $seen=history(1);
+            my %holds=verified_holds($seen);
+            die "HOLD: expected one isolation\n" unless keys(%holds)==1;
+            die "HOLD: sender changed\n" unless sha256_hex(readfile("send-batch.pl",1496,1)) eq $pin;
+            exit 0;
+        }
+        die "HOLD: sender check failed\n" unless waitpid($verify,0)==$verify && $?==0;
+        if ($mode eq "check-new") {
+            print "CHECK PASS isolated=1 approved=$count submitted=0\n";
+            return;
+        }
+    }
     unlink "approved.once" or die "cannot consume approvals\n";
     my $n=0;
     for my $sha (@list) {
@@ -445,7 +464,7 @@ sub pilot {
         if (!$pid) { dispatch($sha,$pin); exit 0 }
         die "HOLD: inspect queues before any further action\n" unless waitpid($pid,0)==$pid && $?==0;
         ++$n;
-        print "Verified $n/$batch\n";
+        print "Verified $n/$count\n";
     }
 }
 # Compare staged and archived bytes without deleting, renaming or approving.
@@ -596,7 +615,7 @@ sub reconcile {
 
 if ($mode eq "reconcile" || $mode eq "triage") {
     reconcile();
-} elsif ($mode eq "pilot") {
+} elsif ($mode eq "pilot" || $mode eq "pilot-new" || $mode eq "check-new") {
     pilot();
 } elsif ($mode eq "classify" || $mode eq "focus" || $mode eq "classify-new" || $mode eq "focus-new" || $mode eq "audit") {
     classify();
