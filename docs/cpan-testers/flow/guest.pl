@@ -8,9 +8,9 @@ use Digest::SHA qw(sha256_hex);
 use File::Temp qw(tempfile);
 use IO::Handle;
 my ($mode,$manifest)=@ARGV;
-die "usage: guest.pl inventory|catalog|publish|export-check|export-proof|publish-limited|history|ledger|review|reconcile|audit|inspect|dispatch or classify|focus|pilot|retire-check|retire MANIFEST_SHA256\n"
+die "usage: guest.pl inventory|catalog|publish|export-check|export-proof|publish-limited|history|ledger|review|reconcile|triage|audit|inspect|dispatch or classify|focus|pilot|retire-check|retire MANIFEST_SHA256\n"
     unless (@ARGV==2 && ($mode eq "classify" || $mode eq "focus" || $mode eq "pilot" || $mode eq "retire-check" || $mode eq "retire") && $manifest =~ /\A[a-f0-9]{64}\z/)
-        || @ARGV==1 && $mode =~ /\A(?:inventory|catalog|publish|export-check|export-proof|publish-limited|history|ledger|review|reconcile|audit|inspect|dispatch)\z/;
+        || @ARGV==1 && $mode =~ /\A(?:inventory|catalog|publish|export-check|export-proof|publish-limited|history|ledger|review|reconcile|triage|audit|inspect|dispatch)\z/;
 my $smoke="/home/cpansmoke/reports";
 my $sender="/home/cpansend";
 my $export="/var/cpan-sftp/export";
@@ -509,9 +509,9 @@ sub reconcile {
             next unless $file =~ /\.ready\z/;
             die "invalid staging entry\n" unless $file =~ /\A($hex)-($hex)\.ready\z/;
             my ($k,$s)=($1,$2);
-            my ($key,$sha)=parse(readfile("$drop/$file",$cap,1),1);
+            my ($key,$sha,$dist)=parse(readfile("$drop/$file",$cap,1),1);
             die "staging mismatch\n" if $key ne $k || $sha ne $s || $keys{$key}++;
-            print "$key $sha\n" or die "pipe\n";
+            print "$key $sha $dist\n" or die "pipe\n";
         }
     });
     become("cpansend");
@@ -523,20 +523,56 @@ sub reconcile {
         my ($key,$sha)=parse(readfile("sent/$f",1048576,0),0);
         $sent{$key}{$sha}++;
     }
+    # Triage runs under the sender lock. Never treat an unresolved attempt
+    # as sent, and never offer its staged copy as a fresh candidate.
+    my (%held,@fresh);
+    if ($mode eq "triage") {
+        for my $dir (entries(".")) {
+            next unless $dir =~ /\A\.relay-attempt-/;
+            die "bad attempt name\n" unless $dir =~ /\A\.relay-attempt-($hex)\z/;
+            my $key=$1;
+            my @st=lstat $dir;
+            die "unsafe guard\n" unless @st && -d _ && $st[4]==$> && ($st[2]&0777)==0700;
+            my @files=entries($dir);
+            next if !@files && $seen->{$key};
+            die "HOLD: unresolved attempt or archive conflict\n"
+                unless !$seen->{$key} && @files==1 && $files[0] eq "uncertain.rpt";
+            my ($id,$sum)=parse(readfile("$dir/uncertain.rpt",$cap,1),1);
+            die "wrong guard\n" unless $key eq $id;
+            $held{$key}=$sum;
+        }
+        my $meta=sha256_hex("meta-0.015");
+        die "HOLD: expected meta isolation missing or changed\n"
+            unless ($held{$meta}//"") eq "c7a903a2bbd8d2b3e923dd5bad4d5fea1ca521c1c24f0dc7cc4802e4bc266475";
+    }
+    my $isolated=scalar keys %held;
     my ($exact,$pending,$different)=(0,0,0);
     while (my $line=<$pipe>) {
-        die "bad row\n" unless $line =~ /\A($hex) ($hex)\n\z/;
-        my ($key,$sha)=($1,$2);
-        if (!$seen->{$key}) { ++$pending }
+        die "bad row\n" unless $line =~ /\A($hex) ($hex) ([A-Za-z0-9][A-Za-z0-9.+_-]{0,149})\n\z/;
+        my ($key,$sha,$dist)=($1,$2,$3);
+        die "name mismatch\n" unless sha256_hex(lc $dist) eq $key;
+        if (!$seen->{$key}) {
+            ++$pending;
+            if (exists $held{$key}) {
+                die "HOLD: staged hold mismatch\n" unless delete($held{$key}) eq $sha;
+            } else {
+                push @fresh,"candidate $sha $dist\n";
+            }
+        }
         elsif ($sent{$key}{$sha} && $sent{$key}{$sha}==1 && keys(%{$sent{$key}})==1) { ++$exact }
         else { ++$different }
     }
     finished($pipe);
     print "exact_archive=$exact pending=$pending different_or_ambiguous=$different deleted=0 submitted=0\n";
     die "HOLD: investigate archive differences\n" if $different;
+    if ($mode eq "triage") {
+        die "HOLD: missing staged hold or excess pending\n" if keys(%held) || $pending>$batch;
+        print "isolated=$isolated unattempted=".scalar(@fresh)." no submission\n";
+        print @fresh if -t STDOUT;
+    }
 }
 
-if ($mode eq "reconcile") {
+if ($mode eq "reconcile" || $mode eq "triage") {
     reconcile();
 } elsif ($mode eq "pilot") {
     pilot();
