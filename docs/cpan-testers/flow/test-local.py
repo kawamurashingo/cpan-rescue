@@ -15,6 +15,7 @@ with tempfile.TemporaryDirectory() as tmp:
     for d in "reports reports/hold export drop sent incoming inflight".split():
         Path(d).mkdir(mode=0o700)
     script=source.replace('/home/cpansmoke/reports',tmp+'/reports').replace('/home/cpansend',tmp).replace('/var/cpan-sftp',tmp)
+    script=script.replace('/usr/local/libexec/cpan-relay.pl','guest.pl')
     script=re.sub(r'sub become \{.*?\n\}', 'sub become {}',script,flags=re.S)
     script=script.replace('getgrnam("cpanpull")','$)').replace('my $gid=$);','my $gid=1;').replace('chown(0,$group,$tmp)==1','1')
     script=script.replace("/etc/cpan-relay.approved",tmp+"/approved").replace("$st[4]==0","$st[4]==$>").replace('system("/usr/local/bin/perl",$send)','system("/usr/bin/perl",$send)')
@@ -188,6 +189,41 @@ with tempfile.TemporaryDirectory() as tmp:
     stale.touch()
     guest("publish-limited",True)
     stale.unlink()
+    def retire(mode, digest=expected, fail=False):
+        p=subprocess.run(["perl","guest.pl",mode,digest],text=True,capture_output=True)
+        assert bool(p.returncode)==fail, (p.stdout,p.stderr)
+        return p.stdout+p.stderr
+    files={f.name:f.read_bytes() for f in blobs()}
+    sources={f.name:f.read_bytes() for f in Path("reports").glob("*.rpt")}
+    archive=Path("export")/(".retired-"+expected)
+    retire("retire", "0"*64, True)
+    assert "to_move=15 already_moved=0" in retire("retire-check")
+    assert not archive.exists() and len(blobs())==15 and catalog.read_bytes()==original
+    archive.mkdir(mode=0o700)
+    for f in blobs()[:3]:
+        f.rename(archive/f.name)
+    guest("publish-limited",True)
+    assert "to_move=12 already_moved=3" in retire("retire-check")
+    assert "archived=15 active=0" in retire("retire")
+    retire("retire",fail=True)
+    assert not blobs() and b" 1\n" not in catalog.read_bytes()
+    assert {f.name:f.read_bytes() for f in archive.iterdir()}==files
+    assert {f.name:f.read_bytes() for f in Path("reports").glob("*.rpt")}==sources
+    # Different bytes with a retired key must still be excluded.
+    old=next(f for f in Path("reports").glob("*.rpt") if f.read_bytes() in files.values())
+    old.write_bytes(old.read_bytes()+b"changed\n")
+    os.utime(old,(1000000,1000000))
+    changed=hashlib.sha256(old.read_bytes()).hexdigest()
+    assert "added=5" in guest("publish-limited")
+    assert len(blobs())==5
+    guest("publish-limited")
+    guest("publish-limited")
+    assert not any(f.name in files or f.stem==changed for f in blobs())
+    assert "excluded_keys=15" in guest("export-check")
+    archive.chmod(0o755)
+    guest("publish-limited",True)
+    archive.chmod(0o700)
+    assert "matched=" in guest("export-proof")
     blobs()[0].write_bytes(b"corrupt")
     guest("publish-limited",True)
     print("fixture tests passed")
