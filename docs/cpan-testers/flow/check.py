@@ -24,7 +24,10 @@ FIFTH = {"libwww-perl": "6.83", "local-lib": "2.000029", "libxml-perl": "0.08",
          "match-simple": "0.012"}
 SIXTH = (("libnet", "3.19"), ("libintl-perl", "1.38"),
          ("libnet", "3.18"), ("libnet", "3.17"))
+SEVENTH = (("lib-relative", "1.002"), ("libintl-perl", "1.37"),
+           ("lib-filter", "0.281"), ("lexical-underscore", "0.004"))
 BATCHES = {
+    "seventh": (SEVENTH, "2026-12-28T11:37:00Z", "2026-12-28T11:36:00Z"),
     "sixth": (SIXTH, "2026-12-28T11:16:00Z", "2026-12-28T11:15:00Z"),
     "fourth": (tuple(RESUMED.items()), "2026-12-28T10:47:00Z", "2026-12-28T10:46:00Z"),
     "fifth": (tuple(FIFTH.items()), "2026-12-28T10:57:00Z", "2026-12-28T10:56:00Z"),
@@ -70,6 +73,26 @@ def records(response, stats):
                 yield row
         if not chunk or len(buf) > 262144:
             raise ValueError("partial or oversized object")
+
+
+def custom_batch(args):
+    """Start at the UTC minute of the first archived filename timestamp."""
+    if not 2 <= len(args) <= 6 or not re.fullmatch(r"[0-9]{10}", args[0]):
+        raise ValueError("expected first Unix timestamp and 1-5 distribution=version pairs")
+    start = int(args[0]) // 60 * 60
+    targets, labels = [], set(META)
+    for pair in args[1:]:
+        parts = pair.split("=")
+        if len(parts) != 2 or not all(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,149}", v) for v in parts):
+            raise ValueError("invalid distribution=version")
+        label = "-".join(parts).lower()
+        if label in labels:
+            raise ValueError("duplicate release or reserved meta control")
+        labels.add(label)
+        targets.append(tuple(parts))
+    def utc(t):
+        return time.strftime("%Y-%m-%dT%H:%M:00Z", time.gmtime(t))
+    return tuple(targets), utc(start), utc(start-60)
 
 
 def batch_label(batch, name, version):
@@ -126,7 +149,7 @@ def requests(second, individual, third=False, meta=False, follow=False, batch=No
             base = "https://api.cpantesters.org/v3/summary"
             if individual:
                 for name, version in BATCHES[batch][0]:
-                    yield name, f"{base}/{name}/{version}?osname=freebsd"
+                    yield f"{name}-{version}", f"{base}/{name}/{version}?osname=freebsd"
             else:
                 yield batch, base + "?" + urllib.parse.urlencode(dict(
                     osname="freebsd", perl="5.42.3", grade="pass", since=BATCHES[batch][2]))
@@ -194,7 +217,7 @@ def main(second=False, individual=False, third=False, meta=False, follow=False, 
                         key = row["guid"].lower()
                         if label == "anchor" and key != ANCHOR:
                             continue
-                        if batch and row["dist"] != "meta":
+                        if batch_label(batch, row["dist"], row["version"]):
                             name = batch_label(batch, row["dist"], row["version"])
                             row = dict(row, dist=name)
                         elif meta and key != ANCHOR:
@@ -255,11 +278,18 @@ def main(second=False, individual=False, third=False, meta=False, follow=False, 
 
 if __name__ == "__main__":
     args = sys.argv[1:]
-    if args and args[0] in ("--fourth", "--fifth", "--sixth") and args[1:] in ([], ["--individual"]):
+    if args[:1] == ["--batch"]:
+        individual = args[-1] == "--individual"
+        try:
+            BATCHES["custom"] = custom_batch(args[1:-1] if individual else args[1:])
+        except ValueError as exc:
+            sys.exit(str(exc))
+        sys.exit(main(individual=individual, meta=True, follow=True, batch="custom"))
+    if args and args[0] in ("--fourth", "--fifth", "--sixth", "--seventh") and args[1:] in ([], ["--individual"]):
         sys.exit(main(individual="--individual" in args, meta=True, follow=True, batch=args[0][2:]))
     if args == ["--follow-meta"]:
         sys.exit(main(individual=True, meta=True, follow=True))
     if args not in ([], ["--second"], ["--individual"], ["--third"], ["--third", "--individual"],
                     ["--meta"], ["--meta", "--individual"]):
-        sys.exit("usage: check.py [--fourth [--individual]|--fifth [--individual]|--sixth [--individual]|--follow-meta|--second|--individual|--third [--individual]|--meta [--individual]]")
+        sys.exit("usage: check.py [--fourth [--individual]|--fifth [--individual]|--sixth [--individual]|--seventh [--individual]|--batch EPOCH DIST=VERSION ... [--individual]|--follow-meta|--second|--individual|--third [--individual]|--meta [--individual]]")
     main(args in (["--second"], ["--individual"]), "--individual" in args, "--third" in args, "--meta" in args)
