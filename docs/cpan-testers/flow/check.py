@@ -22,9 +22,12 @@ META = {"meta-0.015": "0.015", "meta-0.016": "0.016"}
 RESUMED = {"match-simple-XS": "0.002", "multidimensional": "0.014", "mb": "0.67"}
 FIFTH = {"libwww-perl": "6.83", "local-lib": "2.000029", "libxml-perl": "0.08",
          "match-simple": "0.012"}
+SIXTH = (("libnet", "3.19"), ("libintl-perl", "1.38"),
+         ("libnet", "3.18"), ("libnet", "3.17"))
 BATCHES = {
-    "fourth": (RESUMED, "2026-12-28T10:47:00Z", "2026-12-28T10:46:00Z"),
-    "fifth": (FIFTH, "2026-12-28T10:57:00Z", "2026-12-28T10:56:00Z"),
+    "sixth": (SIXTH, "2026-12-28T11:16:00Z", "2026-12-28T11:15:00Z"),
+    "fourth": (tuple(RESUMED.items()), "2026-12-28T10:47:00Z", "2026-12-28T10:46:00Z"),
+    "fifth": (tuple(FIFTH.items()), "2026-12-28T10:57:00Z", "2026-12-28T10:56:00Z"),
 }
 ANCHOR = "f75fd82a-0197-11f2-9d90-c937b3200ca6"
 URL = "https://api.cpantesters.org/v3/summary?" + urllib.parse.urlencode(
@@ -69,14 +72,22 @@ def records(response, stats):
             raise ValueError("partial or oversized object")
 
 
+def batch_label(batch, name, version):
+    # Never collapse two versions of the same distribution into one hit.
+    if batch and isinstance(name, str):
+        for dist, ver in BATCHES[batch][0]:
+            if name.lower() == dist.lower() and version == ver:
+                return f"{dist}-{ver}"
+    return None
+
+
 def candidate(row, second=False, third=False, meta=False, follow=False, batch=None):
     dist = row.get("dist")
     anchor = str(row.get("guid")).lower() == ANCHOR
     if follow and anchor:
         return False
-    if batch and isinstance(dist, str) and dist.lower() in {k.lower() for k in BATCHES[batch][0]}:
-        dist = dist.lower()
-        targets = {k.lower(): v for k, v in BATCHES[batch][0].items()}
+    if batch_label(batch, dist, row.get("version")):
+        targets = {dist: row["version"]}
         window = r"20[0-9]{2}-[01][0-9]-[0-3][0-9]T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]Z"
         if str(row.get("date")) < BATCHES[batch][1]:
             return False
@@ -114,7 +125,7 @@ def requests(second, individual, third=False, meta=False, follow=False, batch=No
         if batch:
             base = "https://api.cpantesters.org/v3/summary"
             if individual:
-                for name, version in BATCHES[batch][0].items():
+                for name, version in BATCHES[batch][0]:
                     yield name, f"{base}/{name}/{version}?osname=freebsd"
             else:
                 yield batch, base + "?" + urllib.parse.urlencode(dict(
@@ -152,7 +163,7 @@ def main(second=False, individual=False, third=False, meta=False, follow=False, 
         print("HOLD | public metadata only | no retry or queue changes")
     selected = META if meta else THIRD if third else SECOND if second else TARGETS
     if batch:
-        selected = {**META, **BATCHES[batch][0]}
+        selected = {**META, **{f"{d}-{v}": v for d, v in BATCHES[batch][0]}}
     stats = dict(bytes=0, rows=0)
     found = {}
     started = time.monotonic()
@@ -184,7 +195,7 @@ def main(second=False, individual=False, third=False, meta=False, follow=False, 
                         if label == "anchor" and key != ANCHOR:
                             continue
                         if batch and row["dist"] != "meta":
-                            name = next(k for k in BATCHES[batch][0] if k.lower() == row["dist"].lower())
+                            name = batch_label(batch, row["dist"], row["version"])
                             row = dict(row, dist=name)
                         elif meta and key != ANCHOR:
                             row = dict(row, dist="meta-" + row["version"])
@@ -244,11 +255,11 @@ def main(second=False, individual=False, third=False, meta=False, follow=False, 
 
 if __name__ == "__main__":
     args = sys.argv[1:]
-    if args and args[0] in ("--fourth", "--fifth") and args[1:] in ([], ["--individual"]):
+    if args and args[0] in ("--fourth", "--fifth", "--sixth") and args[1:] in ([], ["--individual"]):
         sys.exit(main(individual="--individual" in args, meta=True, follow=True, batch=args[0][2:]))
     if args == ["--follow-meta"]:
         sys.exit(main(individual=True, meta=True, follow=True))
     if args not in ([], ["--second"], ["--individual"], ["--third"], ["--third", "--individual"],
                     ["--meta"], ["--meta", "--individual"]):
-        sys.exit("usage: check.py [--fourth [--individual]|--fifth [--individual]|--follow-meta|--second|--individual|--third [--individual]|--meta [--individual]]")
+        sys.exit("usage: check.py [--fourth [--individual]|--fifth [--individual]|--sixth [--individual]|--follow-meta|--second|--individual|--third [--individual]|--meta [--individual]]")
     main(args in (["--second"], ["--individual"]), "--individual" in args, "--third" in args, "--meta" in args)
