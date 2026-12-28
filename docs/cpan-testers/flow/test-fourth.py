@@ -1,0 +1,40 @@
+"""Exercise GET-only fourth batch lookup without network access."""
+import contextlib
+import io
+import json
+import uuid
+from unittest.mock import patch
+import check
+
+class Reply(io.BytesIO):
+    status = 200
+
+def row(dist, version, when="10:47"):
+    return dict(dist=dist, version=version, grade="pass", perl="5.42.3",
+                platform="amd64-freebsd-thread-multi", osvers="15.1-release-p6",
+                date=f"2026-12-28T{when}:00Z", guid=str(uuid.uuid4()), reporter="private")
+
+control = row("meta", "0.016", "01:44")
+control["guid"] = "3e8bdea6-0260-11f2-9892-f62d14216ee6"
+recent = [row(k.lower(), v) for k,v in check.RESUMED.items()]
+recent += [row("mb", "0.67", "10:46"), row("mb", "0.68"), row("other","0.67")]
+for individual in (False, True):
+    for delayed in (False, True):
+        def mock(url, timeout):
+            assert url.startswith("https://api.cpantesters.org/v3/summary")
+            if "/meta/0.016?" in url:
+                rows = [control]
+            elif "/meta/0.015?" in url:
+                rows = [row("meta", "0.015", "03:10")] if delayed else []
+            elif individual:
+                rows = [r for r in recent if "/"+r["dist"]+"/" in url.lower()]
+            else:
+                rows = recent
+            return Reply(json.dumps(rows).encode())
+        with patch("urllib.request.urlopen", mock), patch("time.sleep"), contextlib.redirect_stdout(io.StringIO()) as out:
+            check.main(individual=individual, meta=True, follow=True, fourth=True)
+        result = out.getvalue()
+        assert result.count("same_reporter=YES") == 4+delayed, result
+        assert ("meta-0.015 UNCONFIRMED" in result) == (not delayed)
+        assert "private" not in result and "Reference GUID: OK" in result
+print("Fourth batch fixtures passed")
