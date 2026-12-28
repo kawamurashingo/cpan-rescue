@@ -8,8 +8,8 @@ use Digest::SHA qw(sha256_hex);
 use File::Temp qw(tempfile);
 use IO::Handle;
 my ($mode,$manifest)=@ARGV;
-die "usage: guest.pl inventory|catalog|publish|export-check|export-proof|publish-limited|history|ledger|review|reconcile|triage|preview-new|audit|inspect|dispatch or classify|focus|classify-new|focus-new|pilot|pilot-new|check-new|retire-check|retire MANIFEST_SHA256\n"
-    unless (@ARGV==2 && ($mode eq "classify" || $mode eq "focus" || $mode eq "classify-new" || $mode eq "focus-new" || $mode eq "pilot" || $mode eq "pilot-new" || $mode eq "check-new" || $mode eq "retire-check" || $mode eq "retire") && $manifest =~ /\A[a-f0-9]{64}\z/)
+die "usage: guest.pl inventory|catalog|publish|export-check|export-proof|publish-limited|history|ledger|review|reconcile|triage|preview-new|audit|inspect|dispatch or classify|focus|classify-new|focus-new|pilot|pilot-new|check-new|retire-public-check|retire-public|retire-check|retire MANIFEST_SHA256\n"
+    unless (@ARGV==2 && ($mode eq "classify" || $mode eq "focus" || $mode eq "classify-new" || $mode eq "focus-new" || $mode eq "pilot" || $mode eq "pilot-new" || $mode eq "check-new" || $mode eq "retire-public-check" || $mode eq "retire-public" || $mode eq "retire-check" || $mode eq "retire") && $manifest =~ /\A[a-f0-9]{64}\z/)
         || @ARGV==1 && $mode =~ /\A(?:inventory|catalog|publish|export-check|export-proof|publish-limited|history|ledger|review|reconcile|triage|preview-new|audit|inspect|dispatch)\z/;
 my $smoke="/home/cpansmoke/reports";
 my $sender="/home/cpansend";
@@ -518,8 +518,8 @@ sub archives {
     my ($known,$moving)=@_;
     my %skip;
     for my $name (entries($export)) {
-        next unless $name =~ /\A\.retired-($hex)\z/;
-        my $id=$1;
+        next unless $name =~ /\A\.retired-(?:(1[0-4]|[1-9])-)?($hex)\z/;
+        my ($count,$id)=($1 // $export_cap,$2);
         my $dir="$export/$name";
         my @st=lstat $dir;
         die "unsafe archive\n" unless @st && -d _ && $st[4]==$> && ($st[2]&07777)==0700;
@@ -533,11 +533,12 @@ sub archives {
         }
         my $sum=sha256_hex(join("",map { "$_\n" } sort values %items));
         if (defined $manifest && $id eq $manifest && $mode =~ /^retire/) {
+            die "archive type mismatch\n" if $count != ($mode =~ /^retire-public/ ? 12 : $export_cap);
             die "already archived\n" if $sum eq $id;
             $moving->{$_}=1 for values %items;
             next;
         }
-        die "HOLD: incomplete archive\n" unless keys(%items)==$export_cap && $sum eq $id;
+        die "HOLD: incomplete archive\n" unless keys(%items)==$count && $sum eq $id;
         for my $key (keys %items) {
             die "duplicate archive key\n" if $skip{$key}++;
         }
@@ -548,24 +549,55 @@ sub archives {
 sub retire_set {
     my ($known,$moving,$gid)=@_;
     my %all=(%$known,%$moving);
-    die "HOLD: expected full approved set\n" unless keys(%all)==$export_cap &&
-        sha256_hex(join("",map { "$_\n" } sort keys %all)) eq $manifest;
+    die "HOLD: expected full export\n" unless keys(%all)==$export_cap;
     my $catalog=export_proof(\%all);
-    print "to_move=".scalar(keys %$known)." already_moved=".scalar(keys %$moving)."\n";
-    return if $mode eq "retire-check";
-    my $dir="$export/.retired-$manifest";
+    my $partial=$mode =~ /^retire-public/;
+    my %chosen=%all;
+    my $protected=sha256_hex("meta-0.015");
+    my $hold_digest="c7a903a2bbd8d2b3e923dd5bad4d5fea1ca521c1c24f0dc7cc4802e4bc266475";
+    # Public matches from pilots 4-6. Require the operator's independent
+    # digest of the twelve original report hashes as well as these keys.
+    my %public=map { sha256_hex(lc $_)=>1 } qw(
+        meta-0.016 match-simple-XS-0.002 multidimensional-0.014 mb-0.67
+        libwww-perl-6.83 local-lib-2.000029 libxml-perl-0.08 match-simple-0.012
+        libnet-3.19 libintl-perl-1.38 libnet-3.18 libnet-3.17
+    );
+    my $held=0;
+    for my $line (split /\n/,$catalog) {
+        my ($key,$sha,$active)=split / /,$line;
+        next unless $active;
+        if ($key eq $protected || $sha eq $hold_digest) {
+            die "HOLD: protected report\n" unless $partial && $key eq $protected
+                && $sha eq $hold_digest && $known->{$sha};
+            ++$held;
+        }
+        delete $chosen{$sha} if $partial && !$public{$key};
+    }
+    my $n=$partial ? 12 : $export_cap;
+    die "HOLD: isolation missing\n" if $partial && $held!=1;
+    die "HOLD: unexpected partial move\n" if grep { !$chosen{$_} } keys %$moving;
+    die "HOLD: selected set mismatch\n" unless keys(%chosen)==$n &&
+        sha256_hex(join("",map { "$_\n" } sort keys %chosen)) eq $manifest;
+    my @move=sort grep { $chosen{$_} } keys %$known;
+    my $remaining=keys(%all)-$n;
+    print "selected=$n protected=$held remaining=$remaining selected_manifest=$manifest\n";
+    print "to_move=".scalar(@move)." already_moved=".scalar(keys %$moving)."\n";
+    return if $mode =~ /-check\z/;
+    my $dir="$export/.retired-".($partial ? "$n-" : "").$manifest;
     die "install archive-aware cron helper first\n" unless $0 eq "/usr/local/libexec/cpan-relay.pl";
     if (!-d $dir) {
         mkdir($dir,0700) or die "archive mkdir\n";
     }
-    for my $sha (sort keys %$known) {
+    for my $sha (@move) {
         my $file="$sha.blob";
         die "archive collision\n" if lstat "$dir/$file";
         rename("$export/$file","$dir/$file") or die "move failed\n";
     }
-    $catalog =~ s/ 1$/ 0/mg;
+    for my $sha (keys %chosen) {
+        $catalog =~ s/ \Q$sha\E 1$/ $sha 0/m or die "catalog flag\n";
+    }
     save($export,"catalog.v1",$catalog,$gid,1);
-    print "archived=$export_cap active=0 originals_preserved=1 submitted=0\n";
+    print "archived=$n active=$remaining originals_preserved=1 submitted=0\n";
 }
 
 sub reconcile {
@@ -700,7 +732,7 @@ if ($mode eq "reconcile" || $mode eq "triage") {
         my $count=scalar keys %known;
         die "HOLD: too many retained blobs\n" if $count>$export_cap;
         for my $name (entries($export)) {
-            next if $name eq "catalog.v1" || $name =~ /\A\.retired-$hex\z/;
+            next if $name eq "catalog.v1" || $name =~ /\A\.retired-(?:(?:1[0-4]|[1-9])-)?$hex\z/;
             die "HOLD: unexpected export entry\n" unless $name =~ /\A($hex)\.blob\z/;
             my $digest=$1;
             die "HOLD: retained blob mismatch\n"
