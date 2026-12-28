@@ -62,15 +62,21 @@ def records(response, stats):
             raise ValueError("partial or oversized object")
 
 
-def candidate(row, second=False, third=False, meta=False):
+def candidate(row, second=False, third=False, meta=False, follow=False):
     dist = row.get("dist")
     anchor = str(row.get("guid")).lower() == ANCHOR
+    if follow and anchor:
+        return False
     if meta and not anchor:
         if dist != "meta":
             return False
         dist = "meta-" + str(row.get("version"))
         targets = META
         window = r"2026-12-28T01:4[4-9]:[0-5][0-9]Z"
+        if follow:
+            window = r"20[0-9]{2}-[01][0-9]-[0-3][0-9]T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]Z"
+            if str(row.get("date")) < "2026-12-28T01:44:00Z":
+                return False
     elif third and not anchor:
         targets = THIRD
         window = r"2026-12-28T(?:00:5[7-9]|(?:0[1-9]|1[0-4]):[0-5][0-9]):[0-5][0-9]Z"
@@ -90,7 +96,11 @@ def candidate(row, second=False, third=False, meta=False):
             and re.fullmatch(r"[\da-fA-F]{8}(?:-[\da-fA-F]{4}){3}-[\da-fA-F]{12}", str(row.get("guid")), re.ASCII))
 
 
-def requests(second, individual, third=False, meta=False):
+def requests(second, individual, third=False, meta=False, follow=False):
+    if follow:
+        for name, version in META.items():
+            yield name, f"https://api.cpantesters.org/v3/summary/meta/{version}?osname=freebsd"
+        return
     if meta:
         base = "https://api.cpantesters.org/v3/summary"
         query = urllib.parse.urlencode(dict(osname="freebsd", perl="5.42.3",
@@ -116,7 +126,9 @@ def requests(second, individual, third=False, meta=False):
     yield "anchor", base + "/true/v1.0.2?osname=freebsd"
 
 
-def main(second=False, individual=False, third=False, meta=False):
+def main(second=False, individual=False, third=False, meta=False, follow=False):
+    if follow:
+        print("HOLD | public metadata only | no retry or queue changes")
     selected = META if meta else THIRD if third else SECOND if second else TARGETS
     stats = dict(bytes=0, rows=0)
     found = {}
@@ -135,7 +147,7 @@ def main(second=False, individual=False, third=False, meta=False):
     status = "complete"
     try:
         failures = 0
-        for label, url in requests(second, individual, third, meta):
+        for label, url in requests(second, individual, third, meta, follow):
             if label == "anchor" and (not found or ANCHOR in found):
                 continue
             print("Query:", label, flush=True)
@@ -143,7 +155,7 @@ def main(second=False, individual=False, third=False, meta=False):
                 with urllib.request.urlopen(url, timeout=25) as response:
                     print("HTTP", response.status, flush=True)
                     for row in records(response, stats):
-                        if not candidate(row, second, third, meta):
+                        if not candidate(row, second, third, meta, follow):
                             continue
                         key = row["guid"].lower()
                         if label == "anchor" and key != ANCHOR:
@@ -188,6 +200,12 @@ def main(second=False, individual=False, third=False, meta=False):
     print(status, "| rows:", stats["rows"])
     anchor = found.get(ANCHOR, {})
     ref = anchor.get("reporter") if anchor.get("dist") == "true" else None
+    if follow:
+        ref = None
+        control = found.get("3e8bdea6-0260-11f2-9892-f62d14216ee6", {})
+        if control.get("dist") == "meta-0.016" and control.get("date") == "2026-12-28T01:44:00Z":
+            ref = control.get("reporter")
+        print("Reference GUID:", "OK" if ref else "UNCONFIRMED")
     for dist in selected:
         matches = [(key, r) for key, r in found.items() if r["dist"] == dist]
         if not matches:
@@ -200,7 +218,9 @@ def main(second=False, individual=False, third=False, meta=False):
 
 if __name__ == "__main__":
     args = sys.argv[1:]
+    if args == ["--follow-meta"]:
+        sys.exit(main(individual=True, meta=True, follow=True))
     if args not in ([], ["--second"], ["--individual"], ["--third"], ["--third", "--individual"],
                     ["--meta"], ["--meta", "--individual"]):
-        sys.exit("usage: check.py [--second|--individual|--third [--individual]|--meta [--individual]]")
+        sys.exit("usage: check.py [--follow-meta|--second|--individual|--third [--individual]|--meta [--individual]]")
     main(args in (["--second"], ["--individual"]), "--individual" in args, "--third" in args, "--meta" in args)
