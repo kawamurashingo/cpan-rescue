@@ -8,9 +8,9 @@ use Digest::SHA qw(sha256_hex);
 use File::Temp qw(tempfile);
 use IO::Handle;
 my ($mode,$manifest)=@ARGV;
-die "usage: guest.pl inventory|catalog|publish|export-check|export-proof|publish-limited|history|ledger|review|reconcile|triage|audit|inspect|dispatch or classify|focus|classify-new|focus-new|pilot|pilot-new|check-new|retire-check|retire MANIFEST_SHA256\n"
+die "usage: guest.pl inventory|catalog|publish|export-check|export-proof|publish-limited|history|ledger|review|reconcile|triage|preview-new|audit|inspect|dispatch or classify|focus|classify-new|focus-new|pilot|pilot-new|check-new|retire-check|retire MANIFEST_SHA256\n"
     unless (@ARGV==2 && ($mode eq "classify" || $mode eq "focus" || $mode eq "classify-new" || $mode eq "focus-new" || $mode eq "pilot" || $mode eq "pilot-new" || $mode eq "check-new" || $mode eq "retire-check" || $mode eq "retire") && $manifest =~ /\A[a-f0-9]{64}\z/)
-        || @ARGV==1 && $mode =~ /\A(?:inventory|catalog|publish|export-check|export-proof|publish-limited|history|ledger|review|reconcile|triage|audit|inspect|dispatch)\z/;
+        || @ARGV==1 && $mode =~ /\A(?:inventory|catalog|publish|export-check|export-proof|publish-limited|history|ledger|review|reconcile|triage|preview-new|audit|inspect|dispatch)\z/;
 my $smoke="/home/cpansmoke/reports";
 my $sender="/home/cpansend";
 my $export="/var/cpan-sftp/export";
@@ -306,7 +306,8 @@ sub verified_holds {
 }
 
 sub classify {
-    my $fresh=$mode eq "pilot-new" || $mode eq "check-new" || $mode eq "focus-new" || $mode eq "classify-new";
+    my $preview_new=$mode eq "preview-new";
+    my $fresh=$preview_new || $mode eq "pilot-new" || $mode eq "check-new" || $mode eq "focus-new" || $mode eq "classify-new";
     # Read authoritative history in a separate worker, never as cpanpush.
     my $history_pipe=worker(sub {
         become("cpansend");
@@ -318,7 +319,7 @@ sub classify {
         }
         print "$_\n" for keys %$seen;
     });
-    my $focus=($mode eq "focus" || $mode eq "focus-new");
+    my $focus=($preview_new || $mode eq "focus" || $mode eq "focus-new");
     private_output() if $focus;
     my @preview;
     become("cpanpush");
@@ -333,6 +334,7 @@ sub classify {
     }
     finished($history_pipe);
     die "empty history\n" unless %sent;
+    my $isolated=scalar keys %held;
     my (@ids,@summary,%totals,%pending);
     my $audit=($mode eq "audit");
     for my $file (entries($drop)) {
@@ -390,7 +392,9 @@ sub classify {
             $totals{$_}+=$counts{$_} for keys %counts;
             next;
         }
-        if ($focus) {
+        if ($preview_new) {
+            push @summary,"candidate $sha $dist\n";
+        } elsif ($focus) {
             my $labels=join(" ",map { "$_=$keywords{$_}" } sort keys %keywords);
             push @summary,"$dist keywords: ".($labels || "none")."\n";
             next;
@@ -408,7 +412,14 @@ sub classify {
         return;
     }
     die "HOLD: missing staged hold or excess pending\n" if $fresh && (keys(%held) || keys(%pending)>$batch);
-    die "changed batch\n" unless @ids && sha256_hex(join("",sort @ids)) eq $manifest;
+    my $digest_set=sha256_hex(join("",sort @ids));
+    if ($preview_new) {
+        die "HOLD: need one isolated and four unattempted reports\n"
+            unless $isolated==1 && @ids==$batch-1;
+        push @summary,"isolated=1 unattempted=4 manifest=$digest_set\n";
+    } else {
+        die "changed batch\n" unless @ids && $digest_set eq $manifest;
+    }
     if ($focus) {
         print STDOUT @preview or die "output\n";
         close STDOUT or die "close\n";
@@ -617,7 +628,7 @@ if ($mode eq "reconcile" || $mode eq "triage") {
     reconcile();
 } elsif ($mode eq "pilot" || $mode eq "pilot-new" || $mode eq "check-new") {
     pilot();
-} elsif ($mode eq "classify" || $mode eq "focus" || $mode eq "classify-new" || $mode eq "focus-new" || $mode eq "audit") {
+} elsif ($mode eq "classify" || $mode eq "focus" || $mode eq "classify-new" || $mode eq "focus-new" || $mode eq "preview-new" || $mode eq "audit") {
     classify();
 } elsif ($mode eq "inspect") {
     inspect();
