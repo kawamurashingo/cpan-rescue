@@ -293,6 +293,41 @@ with tempfile.TemporaryDirectory() as tmp:
     guest("publish-limited",True)
     archive.chmod(0o700)
     assert "matched=" in guest("export-proof")
+    # A second export window contains twelve public copies, a hold and two others.
+    for i in range(6):
+        report(f"Window-{i}",1)
+    guest("publish-limited")
+    active=sorted(blobs())
+    assert len(active)==15
+    kept={f:f.read_bytes() for f in active[12:]}
+    def label(f):
+        return f.read_bytes().split(b"Subject: PASS ")[1].split()[0].decode()
+    def digest_set(items):
+        return hashlib.sha256("".join(sorted(f.stem+"\n" for f in items)).encode()).hexdigest()
+    subset=digest_set(active[:12])
+    priv=Path('export')/('.retired-12-'+subset)
+    case=script.replace('sha256_hex("meta-0.015")','sha256_hex(lc "'+label(active[12])+'")')
+    case=case.replace('c7a903a2bbd8d2b3e923dd5bad4d5fea1ca521c1c24f0dc7cc4802e4bc266475',active[12].stem)
+    case=re.sub(r'(?s)(my %public=.*?qw\().*?\);',r'\g<1>'+" ".join(map(label,active[:12]))+');',case)
+    Path("guest.pl").write_text(case)
+    before=catalog.read_bytes()
+    retire("retire",digest_set(active),True)
+    retire("retire-public","0"*64,True)
+    assert "selected=12 protected=1 remaining=3" in retire("retire-public-check",subset)
+    assert not priv.exists() and catalog.read_bytes()==before
+    priv.mkdir(mode=0o700)
+    for f in active[:2]:
+        f.rename(priv/f.name)
+    guest("publish-limited",True)
+    assert "to_move=10 already_moved=2" in retire("retire-public-check",subset)
+    assert "archived=12 active=3" in retire("retire-public",subset)
+    assert "matched=3" in guest("export-proof")
+    assert all(f.read_bytes()==data for f,data in kept.items())
+    assert "excluded_keys=27" in guest("publish-limited")
+    assert all(f.read_bytes()==data for f,data in kept.items())
+    assert all(not f.exists() for f in active[:12])
+    retire("retire-public",subset,True)
+    Path("guest.pl").write_text(script)
     blobs()[0].write_bytes(b"corrupt")
     guest("publish-limited",True)
     print("fixture tests passed")
