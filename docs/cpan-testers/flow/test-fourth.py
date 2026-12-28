@@ -1,4 +1,4 @@
-"""Exercise GET-only fourth and fifth batch lookup without network access."""
+"""Exercise GET-only fourth through sixth batch lookup without network access."""
 import contextlib
 import io
 import json
@@ -16,9 +16,10 @@ def row(dist, version, when="10:47"):
 
 control = row("meta", "0.016", "01:44")
 control["guid"] = "3e8bdea6-0260-11f2-9892-f62d14216ee6"
-for batch, targets, when in [("fourth",check.RESUMED,"10:47"),("fifth",check.FIFTH,"10:57")]:
-    recent = [row(k.lower(), v, when) for k,v in targets.items()]
+for batch, targets, when in [("fourth",check.RESUMED.items(),"10:47"),("fifth",check.FIFTH.items(),"10:57"),("sixth",check.SIXTH,"11:17")]:
+    recent = [row(k.lower(), v, when) for k,v in targets]
     recent += [row("mb", "0.67", "10:46"), row("mb", "0.68"), row("other","0.67"), row("libwww-perl","6.83","10:56"), row("match-simple","0.01","10:58")]
+    recent += [row("libnet","3.19","11:15"), row("libnet","3.20","11:17")]
     for individual in (False, True):
         for delayed in (False, True):
             def mock(url, timeout):
@@ -28,7 +29,7 @@ for batch, targets, when in [("fourth",check.RESUMED,"10:47"),("fifth",check.FIF
                 elif "/meta/0.015?" in url:
                     rows = [row("meta", "0.015", "03:10")] if delayed else []
                 elif individual:
-                    rows = [r for r in recent if "/"+r["dist"]+"/" in url.lower()]
+                    rows = [r for r in recent if "/"+r["dist"]+"/"+r["version"]+"?" in url.lower()]
                 else:
                     rows = recent
                 return Reply(json.dumps(rows).encode())
@@ -37,5 +38,8 @@ for batch, targets, when in [("fourth",check.RESUMED,"10:47"),("fifth",check.FIF
             result = out.getvalue()
             assert result.count("same_reporter=YES") == len(targets)+1+delayed, result
             assert ("meta-0.015 UNCONFIRMED" in result) == (not delayed)
+            if batch=="sixth":
+                for d,v in targets:
+                    assert result.count(f"{d}-{v} 2026-12-28")==1,result
             assert "private" not in result and "Reference GUID: OK" in result
-print("Fourth and fifth batch fixtures passed")
+print("Fourth through sixth batch fixtures passed")
