@@ -138,6 +138,30 @@ with tempfile.TemporaryDirectory() as tmp:
     for mode in ("classify-new","focus-new"):
         preview_fresh(mode,fresh,True)
         preview_fresh(mode,manifest,False)
+    once=Path("approved.once")
+    def fresh_pilot(mode,digest,ok):
+        r=subprocess.run(["perl","guest.pl",mode,digest],capture_output=True,text=True)
+        assert (r.returncode==0)==ok,(r.stdout,r.stderr)
+        return r.stdout
+    def approve_four(pin):
+        once.write_text("\n".join([pin]+targets[1:])+"\n")
+        once.chmod(0o600)
+    approve_four("0"*64)
+    fresh_pilot("pilot-new",fresh,False)
+    approve_four(hashlib.sha256(original).hexdigest())
+    fresh_pilot("pilot-new",manifest,False)
+    assert "CHECK PASS isolated=1 approved=4 submitted=0" in fresh_pilot("check-new",fresh,True)
+    assert once.exists() and len(list(Path("sent").iterdir()))==2
+    assert "Verified 4/4" in fresh_pilot("pilot-new",fresh,True)
+    assert not once.exists() and len(list(Path("sent").iterdir()))==6
+    assert uncertain.read_bytes()==pilot_files[0].read_bytes()
+    approve_four(hashlib.sha256(original).hexdigest())
+    fresh_pilot("pilot-new",fresh,False)
+    once.unlink()
+    for f in Path("sent").glob("*.rpt"):
+        if hashlib.sha256(f.read_bytes()).hexdigest() in targets[1:]: f.unlink()
+    for f in Path(".").glob(".relay-attempt-*"):
+        if f!=guard: f.rmdir()
     uncertain.write_bytes(uncertain.read_bytes()+b"change")
     preview_fresh("focus-new",fresh,False)
     guest("triage",True)
