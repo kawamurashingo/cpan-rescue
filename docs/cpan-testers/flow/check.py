@@ -18,6 +18,7 @@ SECOND = {"perl-ldap": "0.68", "podlators": "v6.1.1", "smallnum": "1.02",
 THIRD = {"namespace-sweep": "0.006", "perl-critic-policy-prohibitunusedimports": "1.003",
          "namespace-autoclean": "0.31", "namespace-allclean": "v0.41.0",
          "namespace-clean": "0.27"}
+META = {"meta-0.015": "0.015", "meta-0.016": "0.016"}
 ANCHOR = "f75fd82a-0197-11f2-9d90-c937b3200ca6"
 URL = "https://api.cpantesters.org/v3/summary?" + urllib.parse.urlencode(
     dict(osname="freebsd", perl="5.42.3", grade="pass", since="2026-12-27T01:45:00Z"))
@@ -61,10 +62,16 @@ def records(response, stats):
             raise ValueError("partial or oversized object")
 
 
-def candidate(row, second=False, third=False):
+def candidate(row, second=False, third=False, meta=False):
     dist = row.get("dist")
     anchor = str(row.get("guid")).lower() == ANCHOR
-    if third and not anchor:
+    if meta and not anchor:
+        if dist != "meta":
+            return False
+        dist = "meta-" + str(row.get("version"))
+        targets = META
+        window = r"2026-12-28T01:4[4-9]:[0-5][0-9]Z"
+    elif third and not anchor:
         targets = THIRD
         window = r"2026-12-28T(?:00:5[7-9]|(?:0[1-9]|1[0-4]):[0-5][0-9]):[0-5][0-9]Z"
         if isinstance(dist, str):
@@ -83,7 +90,18 @@ def candidate(row, second=False, third=False):
             and re.fullmatch(r"[\da-fA-F]{8}(?:-[\da-fA-F]{4}){3}-[\da-fA-F]{12}", str(row.get("guid")), re.ASCII))
 
 
-def requests(second, individual, third=False):
+def requests(second, individual, third=False, meta=False):
+    if meta:
+        base = "https://api.cpantesters.org/v3/summary"
+        query = urllib.parse.urlencode(dict(osname="freebsd", perl="5.42.3",
+                                           grade="pass", since="2026-12-28T01:43:00Z"))
+        if individual:
+            for name, version in META.items():
+                yield name, f"{base}/meta/{version}?{query}"
+        else:
+            yield "meta", base + "?" + query
+        yield "anchor", base + "/true/v1.0.2?osname=freebsd"
+        return
     if not (second or third):
         yield "first", URL
         return
@@ -98,8 +116,8 @@ def requests(second, individual, third=False):
     yield "anchor", base + "/true/v1.0.2?osname=freebsd"
 
 
-def main(second=False, individual=False, third=False):
-    selected = THIRD if third else SECOND if second else TARGETS
+def main(second=False, individual=False, third=False, meta=False):
+    selected = META if meta else THIRD if third else SECOND if second else TARGETS
     stats = dict(bytes=0, rows=0)
     found = {}
     started = time.monotonic()
@@ -117,7 +135,7 @@ def main(second=False, individual=False, third=False):
     status = "complete"
     try:
         failures = 0
-        for label, url in requests(second, individual, third):
+        for label, url in requests(second, individual, third, meta):
             if label == "anchor" and (not found or ANCHOR in found):
                 continue
             print("Query:", label, flush=True)
@@ -125,11 +143,13 @@ def main(second=False, individual=False, third=False):
                 with urllib.request.urlopen(url, timeout=25) as response:
                     print("HTTP", response.status, flush=True)
                     for row in records(response, stats):
-                        if not candidate(row, second, third):
+                        if not candidate(row, second, third, meta):
                             continue
                         key = row["guid"].lower()
                         if label == "anchor" and key != ANCHOR:
                             continue
+                        if meta and key != ANCHOR:
+                            row = dict(row, dist="meta-" + row["version"])
                         if third:
                             row = dict(row, dist=row["dist"].lower())
                         found[key] = row
@@ -137,7 +157,7 @@ def main(second=False, individual=False, third=False):
                             break
                         if (second or third) and not individual and selected.keys() <= {r["dist"] for r in found.values()}:
                             break
-                        if not (second or third):
+                        if not (second or third or meta):
                             ref = found.get(ANCHOR, {}).get("reporter")
                             if ref and selected.keys() <= {r["dist"] for r in found.values() if r.get("reporter") == ref}:
                                 break
@@ -180,6 +200,7 @@ def main(second=False, individual=False, third=False):
 
 if __name__ == "__main__":
     args = sys.argv[1:]
-    if args not in ([], ["--second"], ["--individual"], ["--third"], ["--third", "--individual"]):
-        sys.exit("usage: check.py [--second|--individual|--third [--individual]]")
-    main(args in (["--second"], ["--individual"]), "--individual" in args, "--third" in args)
+    if args not in ([], ["--second"], ["--individual"], ["--third"], ["--third", "--individual"],
+                    ["--meta"], ["--meta", "--individual"]):
+        sys.exit("usage: check.py [--second|--individual|--third [--individual]|--meta [--individual]]")
+    main(args in (["--second"], ["--individual"]), "--individual" in args, "--third" in args, "--meta" in args)
