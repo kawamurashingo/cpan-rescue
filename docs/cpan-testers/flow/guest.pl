@@ -8,9 +8,9 @@ use Digest::SHA qw(sha256_hex);
 use File::Temp qw(tempfile);
 use IO::Handle;
 my ($mode,$manifest)=@ARGV;
-die "usage: guest.pl inventory|catalog|publish|export-check|publish-limited|history|ledger|review|reconcile|audit|inspect|dispatch or classify|focus|pilot MANIFEST_SHA256\n"
+die "usage: guest.pl inventory|catalog|publish|export-check|export-proof|publish-limited|history|ledger|review|reconcile|audit|inspect|dispatch or classify|focus|pilot MANIFEST_SHA256\n"
     unless (@ARGV==2 && ($mode eq "classify" || $mode eq "focus" || $mode eq "pilot") && $manifest =~ /\A[a-f0-9]{64}\z/)
-        || @ARGV==1 && $mode =~ /\A(?:inventory|catalog|publish|export-check|publish-limited|history|ledger|review|reconcile|audit|inspect|dispatch)\z/;
+        || @ARGV==1 && $mode =~ /\A(?:inventory|catalog|publish|export-check|export-proof|publish-limited|history|ledger|review|reconcile|audit|inspect|dispatch)\z/;
 my $smoke="/home/cpansmoke/reports";
 my $sender="/home/cpansend";
 my $export="/var/cpan-sftp/export";
@@ -411,6 +411,38 @@ sub pilot {
     }
 }
 # Compare staged and archived bytes without deleting, renaming or approving.
+# Compare retained copies with the published index and a fresh, unprivileged
+# source inventory. A matching set does not establish submission or approval.
+sub export_proof {
+    my ($known)=@_;
+    die "HOLD: empty export\n" unless keys %$known;
+    my (%indexed,%seen);
+    my $catalog=readfile("$export/catalog.v1",8_000_000,1);
+    die "catalog truncated\n" unless $catalog =~ /\n\z/ && $catalog !~ /\n\n/;
+    for my $row (split /\n/,$catalog) {
+        die "catalog format\n" unless $row =~ /\A($hex) ($hex) ([01])\z/;
+        my ($key,$sha,$has)=($1,$2,$3);
+        die "duplicate key\n" if $seen{$key}++;
+        next unless $has;
+        die "catalog mismatch\n" unless $known->{$sha} && !exists $indexed{$sha};
+        $indexed{$sha}=$key;
+    }
+    die "unindexed copies\n" unless keys(%indexed)==keys(%$known);
+    $budget=0;
+    my $pipe=worker(sub { inventory(1,{}) });
+    while (my $row=<$pipe>) {
+        die "source inventory\n" unless $row =~ /\A($hex) ($hex) 0\n\z/;
+        my ($key,$sha)=($1,$2);
+        next unless exists $indexed{$sha};
+        die "source key mismatch\n" unless $indexed{$sha} eq $key;
+        delete $indexed{$sha};
+    }
+    finished($pipe);
+    die "HOLD: missing or changed source\n" if keys %indexed;
+    my $sum=sha256_hex(join("",map { "$_\n" } sort keys %$known));
+    print "matched=".scalar(keys %$known)." manifest=$sum deleted=0 submitted=0\n";
+}
+
 sub reconcile {
     my $pipe=worker(sub {
         become("cpanpush");
@@ -516,7 +548,7 @@ if ($mode eq "reconcile") {
     my $gid=getgrnam("cpanpull");
     die "group\n" unless $gid;
     my %known=map { /\A($hex)\.blob\z/ ? ($1=>1) : () } entries($export);
-    if ($mode eq "publish-limited" || $mode eq "export-check") {
+    if ($mode eq "publish-limited" || $mode eq "export-check" || $mode eq "export-proof") {
         my $count=scalar keys %known;
         die "HOLD: too many retained blobs\n" if $count>$export_cap;
         for my $name (entries($export)) {
@@ -525,6 +557,10 @@ if ($mode eq "reconcile") {
             my $digest=$1;
             die "HOLD: retained blob mismatch\n"
                 unless sha256_hex(readfile("$export/$name",$cap,1)) eq $digest;
+        }
+        if ($mode eq "export-proof") {
+            export_proof(\%known);
+            exit 0;
         }
         my $room=$export_cap-$count;
         $budget=$room<$batch ? $room : $batch;
