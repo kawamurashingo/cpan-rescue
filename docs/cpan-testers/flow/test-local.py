@@ -124,7 +124,22 @@ with tempfile.TemporaryDirectory() as tmp:
     fixture=script.replace('sha256_hex("meta-0.015")','"'+guard.name.split("-")[-1]+'"').replace("c7a903a2bbd8d2b3e923dd5bad4d5fea1ca521c1c24f0dc7cc4802e4bc266475",targets[0])
     Path("guest.pl").write_text(fixture)
     assert "isolated=1 unattempted=4" in guest("triage")
+    fresh=hashlib.sha256("".join(s+"\n" for s in sorted(targets[1:])).encode()).hexdigest()
+    def preview_fresh(mode,digest,ok):
+        with open("fresh","wb") as out:
+            os.chmod("fresh",0o600)
+            result=subprocess.run(["perl","guest.pl",mode,digest],stdout=out,stderr=subprocess.PIPE)
+        assert (result.returncode==0)==ok, result.stderr
+        content=Path("fresh").read_bytes()
+        if ok:
+            assert content.count(b"Example-")==4 and pilot_files[0].read_bytes().split(b"PASS ")[1].split()[0] not in content
+        else:
+            assert not content
+    for mode in ("classify-new","focus-new"):
+        preview_fresh(mode,fresh,True)
+        preview_fresh(mode,manifest,False)
     uncertain.write_bytes(uncertain.read_bytes()+b"change")
+    preview_fresh("focus-new",fresh,False)
     guest("triage",True)
     uncertain.unlink()
     guard.rmdir()
