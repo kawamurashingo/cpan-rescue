@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only CPAN Testers lookup for the 2026-12-27 VM 151 pilot (Linux)."""
+"""Read-only CPAN Testers lookup for the VM 151 pilots (Linux)."""
 import codecs
 import json
 import re
@@ -15,6 +15,9 @@ TARGETS = dict(zip(
     ("0.027", "v1.0.2", "0.004", "0.001", "2.000006")))
 SECOND = {"perl-ldap": "0.68", "podlators": "v6.1.1", "smallnum": "1.02",
           "prefork": "1.05", "podlinkcheck": "15"}
+THIRD = {"namespace-sweep": "0.006", "perl-critic-policy-prohibitunusedimports": "1.003",
+         "namespace-autoclean": "0.31", "namespace-allclean": "v0.41.0",
+         "namespace-clean": "0.27"}
 ANCHOR = "f75fd82a-0197-11f2-9d90-c937b3200ca6"
 URL = "https://api.cpantesters.org/v3/summary?" + urllib.parse.urlencode(
     dict(osname="freebsd", perl="5.42.3", grade="pass", since="2026-12-27T01:45:00Z"))
@@ -58,10 +61,15 @@ def records(response, stats):
             raise ValueError("partial or oversized object")
 
 
-def candidate(row, second=False):
+def candidate(row, second=False, third=False):
     dist = row.get("dist")
     anchor = str(row.get("guid")).lower() == ANCHOR
-    if second and not anchor:
+    if third and not anchor:
+        targets = THIRD
+        window = r"2026-12-28T(?:00:5[7-9]|(?:0[1-9]|1[0-4]):[0-5][0-9]):[0-5][0-9]Z"
+        if isinstance(dist, str):
+            dist = dist.lower()
+    elif second and not anchor:
         targets = SECOND
         window = r"2026-12-27T(?:0[3-9]|1[0-5]):[0-5][0-9]:[0-5][0-9]Z"
     else:
@@ -75,23 +83,23 @@ def candidate(row, second=False):
             and re.fullmatch(r"[\da-fA-F]{8}(?:-[\da-fA-F]{4}){3}-[\da-fA-F]{12}", str(row.get("guid")), re.ASCII))
 
 
-def requests(second, individual):
-    if not second:
+def requests(second, individual, third=False):
+    if not (second or third):
         yield "first", URL
         return
     base = "https://api.cpantesters.org/v3/summary"
     query = urllib.parse.urlencode(dict(osname="freebsd", perl="5.42.3",
-                                       grade="pass", since="2026-12-27T03:00:00Z"))
+                                       grade="pass", since="2026-12-28T00:57:00Z" if third else "2026-12-27T03:00:00Z"))
     if individual:
-        for dist, version in SECOND.items():
+        for dist, version in (THIRD if third else SECOND).items():
             yield dist, f"{base}/{dist}/{version}?{query}"
     else:
-        yield "second", base + "?" + query
+        yield ("third" if third else "second"), base + "?" + query
     yield "anchor", base + "/true/v1.0.2?osname=freebsd"
 
 
-def main(second=False, individual=False):
-    selected = SECOND if second else TARGETS
+def main(second=False, individual=False, third=False):
+    selected = THIRD if third else SECOND if second else TARGETS
     stats = dict(bytes=0, rows=0)
     found = {}
     started = time.monotonic()
@@ -109,7 +117,7 @@ def main(second=False, individual=False):
     status = "complete"
     try:
         failures = 0
-        for label, url in requests(second, individual):
+        for label, url in requests(second, individual, third):
             if label == "anchor" and (not found or ANCHOR in found):
                 continue
             print("Query:", label, flush=True)
@@ -117,17 +125,19 @@ def main(second=False, individual=False):
                 with urllib.request.urlopen(url, timeout=25) as response:
                     print("HTTP", response.status, flush=True)
                     for row in records(response, stats):
-                        if not candidate(row, second):
+                        if not candidate(row, second, third):
                             continue
                         key = row["guid"].lower()
                         if label == "anchor" and key != ANCHOR:
                             continue
+                        if third:
+                            row = dict(row, dist=row["dist"].lower())
                         found[key] = row
                         if label == "anchor":
                             break
-                        if second and not individual and selected.keys() <= {r["dist"] for r in found.values()}:
+                        if (second or third) and not individual and selected.keys() <= {r["dist"] for r in found.values()}:
                             break
-                        if not second:
+                        if not (second or third):
                             ref = found.get(ANCHOR, {}).get("reporter")
                             if ref and selected.keys() <= {r["dist"] for r in found.values() if r.get("reporter") == ref}:
                                 break
@@ -169,6 +179,7 @@ def main(second=False, individual=False):
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] not in ([], ["--second"], ["--individual"]):
-        sys.exit("usage: check.py [--second|--individual]")
-    main(bool(sys.argv[1:]), "--individual" in sys.argv)
+    args = sys.argv[1:]
+    if args not in ([], ["--second"], ["--individual"], ["--third"], ["--third", "--individual"]):
+        sys.exit("usage: check.py [--second|--individual|--third [--individual]]")
+    main(args in (["--second"], ["--individual"]), "--individual" in args, "--third" in args)
