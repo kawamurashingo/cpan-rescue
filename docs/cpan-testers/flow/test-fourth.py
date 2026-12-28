@@ -1,4 +1,4 @@
-"""Exercise GET-only fourth batch lookup without network access."""
+"""Exercise GET-only fourth and fifth batch lookup without network access."""
 import contextlib
 import io
 import json
@@ -16,25 +16,26 @@ def row(dist, version, when="10:47"):
 
 control = row("meta", "0.016", "01:44")
 control["guid"] = "3e8bdea6-0260-11f2-9892-f62d14216ee6"
-recent = [row(k.lower(), v) for k,v in check.RESUMED.items()]
-recent += [row("mb", "0.67", "10:46"), row("mb", "0.68"), row("other","0.67")]
-for individual in (False, True):
-    for delayed in (False, True):
-        def mock(url, timeout):
-            assert url.startswith("https://api.cpantesters.org/v3/summary")
-            if "/meta/0.016?" in url:
-                rows = [control]
-            elif "/meta/0.015?" in url:
-                rows = [row("meta", "0.015", "03:10")] if delayed else []
-            elif individual:
-                rows = [r for r in recent if "/"+r["dist"]+"/" in url.lower()]
-            else:
-                rows = recent
-            return Reply(json.dumps(rows).encode())
-        with patch("urllib.request.urlopen", mock), patch("time.sleep"), contextlib.redirect_stdout(io.StringIO()) as out:
-            check.main(individual=individual, meta=True, follow=True, fourth=True)
-        result = out.getvalue()
-        assert result.count("same_reporter=YES") == 4+delayed, result
-        assert ("meta-0.015 UNCONFIRMED" in result) == (not delayed)
-        assert "private" not in result and "Reference GUID: OK" in result
-print("Fourth batch fixtures passed")
+for batch, targets, when in [("fourth",check.RESUMED,"10:47"),("fifth",check.FIFTH,"10:57")]:
+    recent = [row(k.lower(), v, when) for k,v in targets.items()]
+    recent += [row("mb", "0.67", "10:46"), row("mb", "0.68"), row("other","0.67"), row("libwww-perl","6.83","10:56"), row("match-simple","0.01","10:58")]
+    for individual in (False, True):
+        for delayed in (False, True):
+            def mock(url, timeout):
+                assert url.startswith("https://api.cpantesters.org/v3/summary")
+                if "/meta/0.016?" in url:
+                    rows = [control]
+                elif "/meta/0.015?" in url:
+                    rows = [row("meta", "0.015", "03:10")] if delayed else []
+                elif individual:
+                    rows = [r for r in recent if "/"+r["dist"]+"/" in url.lower()]
+                else:
+                    rows = recent
+                return Reply(json.dumps(rows).encode())
+            with patch("urllib.request.urlopen", mock), patch("time.sleep"), contextlib.redirect_stdout(io.StringIO()) as out:
+                check.main(individual=individual, meta=True, follow=True, batch=batch)
+            result = out.getvalue()
+            assert result.count("same_reporter=YES") == len(targets)+1+delayed, result
+            assert ("meta-0.015 UNCONFIRMED" in result) == (not delayed)
+            assert "private" not in result and "Reference GUID: OK" in result
+print("Fourth and fifth batch fixtures passed")
