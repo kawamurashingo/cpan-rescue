@@ -19,6 +19,7 @@ THIRD = {"namespace-sweep": "0.006", "perl-critic-policy-prohibitunusedimports":
          "namespace-autoclean": "0.31", "namespace-allclean": "v0.41.0",
          "namespace-clean": "0.27"}
 META = {"meta-0.015": "0.015", "meta-0.016": "0.016"}
+RESUMED = {"match-simple-XS": "0.002", "multidimensional": "0.014", "mb": "0.67"}
 ANCHOR = "f75fd82a-0197-11f2-9d90-c937b3200ca6"
 URL = "https://api.cpantesters.org/v3/summary?" + urllib.parse.urlencode(
     dict(osname="freebsd", perl="5.42.3", grade="pass", since="2026-12-27T01:45:00Z"))
@@ -62,12 +63,18 @@ def records(response, stats):
             raise ValueError("partial or oversized object")
 
 
-def candidate(row, second=False, third=False, meta=False, follow=False):
+def candidate(row, second=False, third=False, meta=False, follow=False, fourth=False):
     dist = row.get("dist")
     anchor = str(row.get("guid")).lower() == ANCHOR
     if follow and anchor:
         return False
-    if meta and not anchor:
+    if fourth and isinstance(dist, str) and dist.lower() in {k.lower() for k in RESUMED}:
+        dist = dist.lower()
+        targets = {k.lower(): v for k, v in RESUMED.items()}
+        window = r"20[0-9]{2}-[01][0-9]-[0-3][0-9]T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]Z"
+        if str(row.get("date")) < "2026-12-28T10:47:00Z":
+            return False
+    elif meta and not anchor:
         if dist != "meta":
             return False
         dist = "meta-" + str(row.get("version"))
@@ -96,8 +103,16 @@ def candidate(row, second=False, third=False, meta=False, follow=False):
             and re.fullmatch(r"[\da-fA-F]{8}(?:-[\da-fA-F]{4}){3}-[\da-fA-F]{12}", str(row.get("guid")), re.ASCII))
 
 
-def requests(second, individual, third=False, meta=False, follow=False):
+def requests(second, individual, third=False, meta=False, follow=False, fourth=False):
     if follow:
+        if fourth:
+            base = "https://api.cpantesters.org/v3/summary"
+            if individual:
+                for name, version in RESUMED.items():
+                    yield name, f"{base}/{name}/{version}?osname=freebsd"
+            else:
+                yield "resumed", base + "?" + urllib.parse.urlencode(dict(
+                    osname="freebsd", perl="5.42.3", grade="pass", since="2026-12-28T10:46:00Z"))
         for name, version in META.items():
             yield name, f"https://api.cpantesters.org/v3/summary/meta/{version}?osname=freebsd"
         return
@@ -126,10 +141,12 @@ def requests(second, individual, third=False, meta=False, follow=False):
     yield "anchor", base + "/true/v1.0.2?osname=freebsd"
 
 
-def main(second=False, individual=False, third=False, meta=False, follow=False):
+def main(second=False, individual=False, third=False, meta=False, follow=False, fourth=False):
     if follow:
         print("HOLD | public metadata only | no retry or queue changes")
     selected = META if meta else THIRD if third else SECOND if second else TARGETS
+    if fourth:
+        selected = {**META, **RESUMED}
     stats = dict(bytes=0, rows=0)
     found = {}
     started = time.monotonic()
@@ -147,7 +164,7 @@ def main(second=False, individual=False, third=False, meta=False, follow=False):
     status = "complete"
     try:
         failures = 0
-        for label, url in requests(second, individual, third, meta, follow):
+        for label, url in requests(second, individual, third, meta, follow, fourth):
             if label == "anchor" and (not found or ANCHOR in found):
                 continue
             print("Query:", label, flush=True)
@@ -155,12 +172,15 @@ def main(second=False, individual=False, third=False, meta=False, follow=False):
                 with urllib.request.urlopen(url, timeout=25) as response:
                     print("HTTP", response.status, flush=True)
                     for row in records(response, stats):
-                        if not candidate(row, second, third, meta, follow):
+                        if not candidate(row, second, third, meta, follow, fourth):
                             continue
                         key = row["guid"].lower()
                         if label == "anchor" and key != ANCHOR:
                             continue
-                        if meta and key != ANCHOR:
+                        if fourth and row["dist"] != "meta":
+                            name = next(k for k in RESUMED if k.lower() == row["dist"].lower())
+                            row = dict(row, dist=name)
+                        elif meta and key != ANCHOR:
                             row = dict(row, dist="meta-" + row["version"])
                         if third:
                             row = dict(row, dist=row["dist"].lower())
@@ -189,7 +209,7 @@ def main(second=False, individual=False, third=False, meta=False, follow=False):
                 break
             if time.monotonic() - started >= limit:
                 raise TimeoutError()
-            if individual and label != "anchor":
+            if (individual or fourth) and label != "anchor":
                 time.sleep(2)
     except KeyboardInterrupt:
         status = "interrupted"
@@ -218,9 +238,11 @@ def main(second=False, individual=False, third=False, meta=False, follow=False):
 
 if __name__ == "__main__":
     args = sys.argv[1:]
+    if args in (["--fourth"], ["--fourth", "--individual"]):
+        sys.exit(main(individual="--individual" in args, meta=True, follow=True, fourth=True))
     if args == ["--follow-meta"]:
         sys.exit(main(individual=True, meta=True, follow=True))
     if args not in ([], ["--second"], ["--individual"], ["--third"], ["--third", "--individual"],
                     ["--meta"], ["--meta", "--individual"]):
-        sys.exit("usage: check.py [--follow-meta|--second|--individual|--third [--individual]|--meta [--individual]]")
+        sys.exit("usage: check.py [--fourth [--individual]|--follow-meta|--second|--individual|--third [--individual]|--meta [--individual]]")
     main(args in (["--second"], ["--individual"]), "--individual" in args, "--third" in args, "--meta" in args)
