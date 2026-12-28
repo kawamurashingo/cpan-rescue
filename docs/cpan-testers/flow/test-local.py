@@ -125,6 +125,20 @@ with tempfile.TemporaryDirectory() as tmp:
     Path("guest.pl").write_text(fixture)
     assert "isolated=1 unattempted=4" in guest("triage")
     fresh=hashlib.sha256("".join(s+"\n" for s in sorted(targets[1:])).encode()).hexdigest()
+    def preview_auto(ok):
+        with open("auto","wb") as out:
+            os.chmod("auto",0o600)
+            result=subprocess.run(["perl","guest.pl","preview-new"],stdout=out,stderr=subprocess.PIPE)
+        assert (result.returncode==0)==ok,result.stderr
+        if ok:
+            assert ("manifest="+fresh).encode() in result.stderr
+            assert targets[0].encode() not in result.stderr and result.stderr.count(b"candidate ")==4
+            assert Path("auto").read_bytes().count(b"=== Example-")==4
+            assert not Path("approved.once").exists()
+        else:
+            assert not Path("auto").read_bytes() and b"candidate " not in result.stderr
+    preview_auto(True)
+    assert subprocess.run(["perl","guest.pl","preview-new"],capture_output=True).returncode
     def preview_fresh(mode,digest,ok):
         with open("fresh","wb") as out:
             os.chmod("fresh",0o600)
@@ -153,6 +167,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "CHECK PASS isolated=1 approved=4 submitted=0" in fresh_pilot("check-new",fresh,True)
     assert once.exists() and len(list(Path("sent").iterdir()))==2
     assert "Verified 4/4" in fresh_pilot("pilot-new",fresh,True)
+    preview_auto(False)
     assert not once.exists() and len(list(Path("sent").iterdir()))==6
     assert uncertain.read_bytes()==pilot_files[0].read_bytes()
     approve_four(hashlib.sha256(original).hexdigest())
@@ -163,6 +178,7 @@ with tempfile.TemporaryDirectory() as tmp:
     for f in Path(".").glob(".relay-attempt-*"):
         if f!=guard: f.rmdir()
     uncertain.write_bytes(uncertain.read_bytes()+b"change")
+    preview_auto(False)
     preview_fresh("focus-new",fresh,False)
     guest("triage",True)
     uncertain.unlink()
