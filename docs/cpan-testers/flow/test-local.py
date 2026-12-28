@@ -172,6 +172,18 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "added=5" in guest("publish-limited")
     assert "added=2" in guest("publish-limited")
     assert "added=0" in guest("publish-limited") and len(blobs())==15
+    catalog=Path("export/catalog.v1")
+    original=catalog.read_bytes()
+    expected=hashlib.sha256("".join(sorted(f.stem+"\n" for f in blobs())).encode()).hexdigest()
+    assert f"matched=15 manifest={expected}" in guest("export-proof")
+    assert catalog.read_bytes()==original and len(blobs())==15
+    catalog.write_bytes(original.replace(b" 1\n",b" 0\n",1))
+    guest("export-proof",True)
+    catalog.write_bytes(original)
+    item=next(f for f in Path("reports").glob("*.rpt") if f.read_bytes()==blobs()[0].read_bytes())
+    held=item.rename(Path("reports/hold")/item.name)
+    guest("export-proof",True)
+    held.rename(item)
     stale=Path("export/.pending-interrupted")
     stale.touch()
     guest("publish-limited",True)
