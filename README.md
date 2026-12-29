@@ -4,6 +4,8 @@
 
 [Software Longevity (in Japanese)](Software-Longevity.md) explores how software can stay useful as platforms and maintainers change.
 
+[Join the offline recovery pilot with one CPAN release](docs/preservation.md)
+
 🌐 **Website:** https://cpan-rescue.com
 
 **Infrastructure status:** [**Latest session handoff / how to resume (2026-11-22)**](docs/cpan-testers/HANDOFF-2026-11-22.md) · [日本語](docs/cpan-testers/HANDOFF-2026-11-22.ja.md).
