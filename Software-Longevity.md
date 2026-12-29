@@ -2,6 +2,8 @@
 
 **ソフトウェアを長く使い続けられる世界へ。**
 
+[2027–2029 加速ロードマップ](Software-Longevity-ROADMAP.md) · [統合進捗 #106](https://github.com/kawamurashingo/cpan-rescue/issues/106)
+
 > 20年前の環境でも、今日のソフトウェアが動く。  
 > 今日作ったソフトウェアが、20年後も動く。  
 > そして、それを支えるOSSが、誰にも気づかれないくらい普通に長生きする。
