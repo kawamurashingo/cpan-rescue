@@ -2,7 +2,13 @@
 
 **English** | [日本語](README.ja.md)
 
-[Software Longevity (in Japanese)](Software-Longevity.md) explores how software can stay useful as platforms and maintainers change.
+## Software Longevity
+
+We want today’s software to run on systems from 20 years ago and still work 20 years from now. CPAN Rescue helps the next maintainer repeat a test, understand why a change was made and ship a release. Each project documents which environments it has tested.
+
+[Read the seven principles](https://cpan-rescue.com/docs/software-longevity.html) · [Original Japanese essay](Software-Longevity.md)
+
+## Join CPAN Rescue
 
 [Join the offline recovery pilot with one CPAN release](docs/preservation.md)
 
