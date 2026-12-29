@@ -116,6 +116,10 @@ Current results:
 
 These results now serve a second purpose: the rescue workflow is becoming a practical curriculum that can be taught and handed to other maintainers.
 
+### Upstream reports
+
+**2026-12-30 · [HTTP::Tiny #42](https://github.com/Perl-Toolchain-Gang/HTTP-Tiny/issues/42)** — We reported two failed connections to badssl.com in the HTTP::Tiny 0.096 test suite with certificate verification disabled. We proposed testing with a local TLS server. We have not reproduced the failures or identified the cause. [CPAN Testers](https://www.cpantesters.org/cpan/report/891f0976-ef90-11f1-9b44-c3246815d11a)
+
 ## Active rescues
 
 This table is the working task board. **Start with “Next action”**: it should say exactly what can be done next. “Waiting for” means there is no useful action until that event happens.
