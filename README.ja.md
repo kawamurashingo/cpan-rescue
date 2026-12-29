@@ -2,7 +2,13 @@
 
 [English](README.md) | **日本語**
 
-[Software Longevity — ソフトウェアを長く使い続けられる世界へ](Software-Longevity.md)
+## Software Longevity
+
+20年前の環境でも今日のソフトウェアが動き、今日作ったソフトウェアが20年後も動くことを目指します。CPAN Rescue では、次の人が同じテストを実行し、変更の理由を理解してリリースできるよう、検証した環境と手順を残します。
+
+[7つの原則を読む](https://cpan-rescue.com/docs/software-longevity.ja.html) · [原文](Software-Longevity.md)
+
+## CPAN Rescue に参加する
 
 [CPANの配布物を1件、オフラインで復元する実験に参加する](docs/preservation.md#日本語)
 
