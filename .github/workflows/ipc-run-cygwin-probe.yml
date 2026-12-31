@@ -102,7 +102,7 @@ jobs:
           echo "Unexpected control/candidate failures=$failures"
           test "$failures" = 0
           '@
-          $file = Join-Path $env:RUNNER_TEMP 'ipc-run-probe.sh'
+          $file = Join-Path $env:CYGWIN_ROOT 'tmp\ipc-run-probe.sh'
           [System.IO.File]::WriteAllText($file, $script.Replace("`r`n", "`n"), [System.Text.UTF8Encoding]::new($false))
-          & "$env:CYGWIN_ROOT\bin\bash.exe" --noprofile --norc -c '/usr/bin/bash --noprofile --norc "$(cygpath -u "$1")"' bash $file
+          & "$env:CYGWIN_ROOT\bin\bash.exe" --noprofile --norc /tmp/ipc-run-probe.sh
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
