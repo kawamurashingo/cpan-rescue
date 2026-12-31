@@ -1,0 +1,108 @@
+# One-branch compatibility experiment for Rescue #111. No release or install
+# of IPC::Run, no repository checkout, no write token and no secrets.
+name: IPC Run Cygwin test fixture probe
+on:
+  push:
+    branches: [rescue/ipc-run-cygwin-probe-20261231]
+    paths: ['.github/workflows/ipc-run-cygwin-probe.yml']
+permissions: {}
+jobs:
+  cygwin:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Install signed Cygwin packages
+        id: cygwin
+        uses: cygwin/cygwin-install-action@cbd7f4df4203f563b16dee7511c809e08742504a
+        with:
+          packages: perl curl tar gzip coreutils
+          check-sig: 'true'
+          check-hash: 'true'
+          check-installer-sig: 'true'
+          add-to-path: 'false'
+          allow-test-packages: 'false'
+      - name: Run exact source and test-only candidate under controlled PATHEXT
+        shell: pwsh
+        env:
+          CYGWIN_ROOT: ${{ steps.cygwin.outputs.root }}
+        run: |
+          $script = @'
+          set -euo pipefail
+          export PATH=/usr/bin:/bin
+          cd "$(mktemp -d)"
+          uname -srm
+          perl -e 'die "not Cygwin Perl" unless $^O eq "cygwin"; print "OS=$^O Perl=$] executable=$^X\n"'
+          cygcheck -c cygwin perl
+          # Record only membership, never disclose arbitrary environment values.
+          perl -e 'my $v=$ENV{PATHEXT}; if(!defined $v){print "inherited PATHEXT unset\n"; exit} my %ext=map {uc($_)=>1} split /;/,$v; for my $x (qw(.COM .BAT .EXE)){print "inherited $x=",($ext{$x}?"yes":"no"),"\n"}'
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 90 -o IPC-Run-20260402.0.tar.gz 'https://cpan.metacpan.org/authors/id/T/TO/TODDR/IPC-Run-20260402.0.tar.gz'
+          echo 'd6a326a8b1ffb19495dea4ff5a09ef138bf3562ab1b069d3fb7efbc77b9f6aca  IPC-Run-20260402.0.tar.gz' | sha256sum -c -
+          mkdir original candidate
+          tar --no-same-owner -xzf IPC-Run-20260402.0.tar.gz -C original
+          tar --no-same-owner -xzf IPC-Run-20260402.0.tar.gz -C candidate
+          for tree in original candidate; do
+            (cd "$tree/IPC-Run-20260402.0"; echo '7b5f2dc387b30c3296967b05b5c124cf7f8301e6c7c792ffc3882e9f13a04744  t/windows_search_path.t' | sha256sum -c -)
+          done
+          (
+            cd candidate/IPC-Run-20260402.0
+            perl <<'PERL'
+          use strict;
+          use warnings;
+          my $path = 't/windows_search_path.t';
+          open my $in, '<', $path or die $!;
+          binmode $in;
+          local $/;
+          my $code = <$in>;
+          close $in or die $!;
+          my $anchor = q{$^O = 'Win32';};
+          my $insert = <<'INSERT';
+          $^O = 'Win32';
+          
+          # The test supplies its own executable extension fixtures. Do not depend
+          # on the caller's PATHEXT when testing all three extensions.
+          local $ENV{PATHEXT} = '.COM;.BAT;.EXE';
+          INSERT
+          $insert =~ s/\n\z//;
+          my $count = ($code =~ s/\Q$anchor\E/$insert/g);
+          die "unexpected anchor count" unless $count == 1;
+          open my $out, '>', $path or die $!;
+          binmode $out;
+          print {$out} $code or die $!;
+          close $out or die $!;
+          PERL
+            echo '65ee1903b0274c51c0ebbfd46eec0545e3c40850d1a59a2fc4d765725ecd41f4  t/windows_search_path.t' | sha256sum -c -
+          )
+          failures=0
+          for tree in original candidate; do
+            pushd "$tree/IPC-Run-20260402.0"
+            perl -Ilib -MIPC::Run -MCwd -e 'die "wrong module" unless Cwd::abs_path($INC{"IPC/Run.pm"}) eq Cwd::abs_path("lib/IPC/Run.pm") && $IPC::Run::VERSION eq "20260402.0"; print "IPC::Run=$IPC::Run::VERSION path=$INC{q(IPC/Run.pm)}\n"'
+            for mode in unset full missing-com; do
+              echo "=== $tree $mode ==="
+              # Check actual file flags separately from the upstream search test.
+              mkdir -p probe-fixtures
+              for ext in COM BAT EXE; do printf 1 > "probe-fixtures/temp.$ext"; chmod 0700 "probe-fixtures/temp.$ext"; done
+              perl -e 'for my $ext (qw(COM BAT EXE)) { my $f="probe-fixtures/temp.$ext"; print "$ext file=",(-f $f?1:0)," executable=",(-x $f?1:0),"\n" }'
+              case "$mode" in
+                unset) env_command=(env -u PATHEXT) ;;
+                full) env_command=(env 'PATHEXT=.COM;.BAT;.EXE') ;;
+                missing-com) env_command=(env 'PATHEXT=.BAT;.EXE') ;;
+              esac
+              set +e
+              "${env_command[@]}" perl -Ilib t/windows_search_path.t > "$mode.tap" 2>&1
+              rc=$?
+              set -e
+              cat "$mode.tap"
+              echo "RESULT tree=$tree mode=$mode exit=$rc passed=$(grep -c '^ok ' "$mode.tap" || true) failed=$(grep -c '^not ok ' "$mode.tap" || true)"
+              if [[ "$tree" == candidate || "$mode" != missing-com ]]; then
+                if [[ "$rc" != 0 ]] || [[ "$(grep -c '^ok ' "$mode.tap" || true)" != 11 ]]; then failures=$((failures+1)); fi
+              fi
+            done
+            popd
+          done
+          echo "Unexpected control/candidate failures=$failures"
+          test "$failures" = 0
+          '@
+          $file = Join-Path $env:RUNNER_TEMP 'ipc-run-probe.sh'
+          [System.IO.File]::WriteAllText($file, $script.Replace("`r`n", "`n"), [System.Text.UTF8Encoding]::new($false))
+          & "$env:CYGWIN_ROOT\bin\bash.exe" --noprofile --norc -c '/usr/bin/bash --noprofile --norc "$(cygpath -u "$1")"' bash $file
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
