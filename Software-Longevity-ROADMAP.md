@@ -39,6 +39,18 @@
 | CPAN Testers | 正確な版・OS・Perl・結果の再現可能な観測を蓄積。秘密を含まないレビュー済み情報のみを公開し、個別の投稿承認ルールを保持。 |
 | Software Longevity | 7原則、評価方法、貢献・継承資料の統一。独立した実績に基づく社会への還元。 |
 
+## ロングセラー研究 / Long-lived software
+
+2027-01-02 JST 追加。長く使われるソフトウェアの特徴を調べ、設計・修復・引継ぎに活かす。[Discovery #68](https://github.com/kawamurashingo/cpan-discovery/issues/68) で比較方法を管理する。全CPANの自動分析と重点3,000件の公開目標を維持する。
+
+初出と最近の独立した利用根拠を別々に記録し、途中の空白を連続利用とみなさない。満年数の研究区分は Legend（30年以上）、Classic（20〜29年）、Long Seller（10〜19年）、Established（5〜9年）、Emerging（5年未満）。初出が不確かな場合は下限または不明を示す。年数だけで推薦、安全性、保守停止を判断しない。
+
+詳細調査10件の選定目安は20年以上の現役4件、10〜19年の現役3件、保守・継承課題2件、将来候補1件。各配布物の主目的は一つとし、根拠不足や代替を記録する。既存の品質条件を優先する。
+
+同年代・同用途で移行や利用縮小の記録がある事例も比較する。依存関係、API、Pure Perl/XS、保守者交代、テスト、更新頻度、組織依存を調べ、復元性や公開勧告への対応も確認する。反例と欠測を明示し、観測した関連から因果関係を断定しない。
+
+Compare long-lived distributions with peers of similar age and purpose, including documented transitions away from them. Record the earliest publication evidence, recent independent use and gaps separately. Review sampling bias weekly and report reproducible comparisons with limitations. Age alone cannot establish continued use, safety or abandonment.
+
 ## KPIと管理原則 / Measurements and governance
 
 - **発見・分析：** 重点3,000件と自動分析対象の全件カバレッジを別計数。現行配布物索引を分母とし、版別・項目別の取得率、失敗、鮮度を公開。
