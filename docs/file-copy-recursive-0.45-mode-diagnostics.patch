@@ -1,0 +1,50 @@
+--- a/t/01.legacy.t
++++ b/t/01.legacy.t
+@@ -219,9 +219,20 @@
+ {
+     local $File::Copy::Recursive::DirPerms = 0751;
+     my $tmpd = _get_fresh_tmp_dir();
++    diag sprintf("DirPerms control: OS=%s Perl=%s umask=%04o requested=%04o",
++        $^O, $], umask(), $File::Copy::Recursive::DirPerms);
++    if (mkdir("$tmpd/native-mode-control", 0751)) {
++        _mode_diagnostic("$tmpd/native-mode-control", "native mkdir");
++    }
++    else {
++        diag "native mkdir control failed: $!";
++    }
+     mkdir( "$tmpd/what", 0777 );
+     File::Copy::Recursive::pathmk("$tmpd/what/what/what");
+ 
++    _mode_diagnostic("$tmpd/what", "pathmk existing");
++    _mode_diagnostic("$tmpd/what/what", "pathmk first new");
++    _mode_diagnostic("$tmpd/what/what/what", "pathmk second new");
+     file_mode_isnt( "$tmpd/what", 0751, 'DirPerms in pathmk() does not effect existing dir' );
+     file_mode_is( "$tmpd/what/what",      0751, 'DirPerms in pathmk() effects initial new dir' );
+     file_mode_is( "$tmpd/what/what/what", 0751, 'DirPerms in pathmk() effects subsequent new dir' );
+@@ -230,6 +241,7 @@
+     File::Copy::Recursive::dircopy( "$tmpd/orig", "$tmpd/new" );
+     for my $dir ( _get_dirs() ) {
+         $dir =~ s/orig/new/;
++        _mode_diagnostic("$tmpd/$dir", "dircopy $dir");
+         file_mode_is( "$tmpd/$dir", 0751, "DirPerms in dircopy() effects dir ($dir)" );
+     }
+ }
+@@ -319,6 +331,18 @@
+ #### helpers ##
+ ###############
+ 
++# Diagnostics only: keep all existing mode assertions and their semantics.
++sub _mode_diagnostic {
++    my ($path, $label) = @_;
++    my @st = stat($path);
++    if (@st) {
++        diag sprintf("%s: observed mode=%04o", $label, $st[2] & 07777);
++    }
++    else {
++        diag "$label: stat failed: $!";
++    }
++}
++
+ sub _get_dirs {
+     return (qw(orig orig/foo orig/foo/bar orig/foo/baz orig/foo/bar/wop));
+ }
