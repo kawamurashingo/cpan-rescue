@@ -1,0 +1,80 @@
+# One-branch, exact published legacy test diagnostics for Rescue #110.
+# Only CPAN synthetic test directories; no repository checkout or write token.
+name: File Copy Recursive Cygwin legacy diagnostics
+on:
+  push:
+    branches: [rescue/fcr-legacy-diagnostics-cygwin-20270102]
+    paths: ['.github/workflows/fcr-legacy-diagnostics-cygwin.yml']
+permissions: {}
+jobs:
+  cygwin:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Install signed Cygwin packages
+        id: cygwin
+        uses: cygwin/cygwin-install-action@cbd7f4df4203f563b16dee7511c809e08742504a
+        with:
+          packages: perl curl tar gzip coreutils patch diffutils
+          check-sig: 'true'
+          check-hash: 'true'
+          check-installer-sig: 'true'
+          add-to-path: 'false'
+          allow-test-packages: 'false'
+      - name: Run original and diagnostic legacy tests in temporary directories
+        shell: pwsh
+        env:
+          CYGWIN_ROOT: ${{ steps.cygwin.outputs.root }}
+        run: |
+          $script = @'
+          set -euo pipefail
+          export PATH=/usr/bin:/bin
+          cd "$(mktemp -d)"
+          uname -srm
+          perl -e 'die "not Cygwin Perl" unless $^O eq "cygwin"; print "OS=$^O Perl=$]\n"'
+          cygcheck -c cygwin perl
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 90 -o fcr.tar.gz 'https://cpan.metacpan.org/authors/id/D/DM/DMUEY/File-Copy-Recursive-0.45.tar.gz'
+          echo 'd3971cf78a8345e38042b208bb7b39cb695080386af629f4a04ffd6549df1157  fcr.tar.gz' | sha256sum -c -
+          tar --no-same-owner -xzf fcr.tar.gz
+          cd File-Copy-Recursive-0.45
+          cd ..
+          root=$PWD
+          mkdir deps
+          cd deps
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 90 -o 'Test-Deep-1.205.tar.gz' 'https://cpan.metacpan.org/authors/id/R/RJ/RJBS/Test-Deep-1.205.tar.gz'
+          echo '42781e9943a7a215e662c4973b9feafdc019fd16469bdb849a8537ee58956273  Test-Deep-1.205.tar.gz' | sha256sum -c -
+          tar --no-same-owner -xzf 'Test-Deep-1.205.tar.gz'
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 90 -o 'Test-File-1.995.tar.gz' 'https://cpan.metacpan.org/authors/id/B/BR/BRIANDFOY/Test-File-1.995.tar.gz'
+          echo '8f1cc36b871493dfdac29bda459763711b5fd828895c0f326b6c8654babd5f09  Test-File-1.995.tar.gz' | sha256sum -c -
+          tar --no-same-owner -xzf 'Test-File-1.995.tar.gz'
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 90 -o 'Test-Warnings-0.038.tar.gz' 'https://cpan.metacpan.org/authors/id/E/ET/ETHER/Test-Warnings-0.038.tar.gz'
+          echo '3da27e003a3c3cafed3c09b42be05cf9bdbff0bee5c8590a731b02853880a273  Test-Warnings-0.038.tar.gz' | sha256sum -c -
+          tar --no-same-owner -xzf 'Test-Warnings-0.038.tar.gz'
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 90 -o 'Test-Fatal-0.019.tar.gz' 'https://cpan.metacpan.org/authors/id/R/RJ/RJBS/Test-Fatal-0.019.tar.gz'
+          echo 'd8f6b6c87bb399a7d60c295a94a4b741a85b23889cfd6b72f1ff62f0c55cf70b  Test-Fatal-0.019.tar.gz' | sha256sum -c -
+          tar --no-same-owner -xzf 'Test-Fatal-0.019.tar.gz'
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 90 -o 'Path-Tiny-0.152.tar.gz' 'https://cpan.metacpan.org/authors/id/D/DA/DAGOLDEN/Path-Tiny-0.152.tar.gz'
+          echo '7a4f44d4ba238fea57064558a8615317f02795733bcd082a894d47d2ece0a080  Path-Tiny-0.152.tar.gz' | sha256sum -c -
+          tar --no-same-owner -xzf 'Path-Tiny-0.152.tar.gz'
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 90 -o 'Try-Tiny-0.32.tar.gz' 'https://cpan.metacpan.org/authors/id/E/ET/ETHER/Try-Tiny-0.32.tar.gz'
+          echo 'ef2d6cab0bad18e3ab1c4e6125cc5f695c7e459899f512451c8fa3ef83fa7fc0  Try-Tiny-0.32.tar.gz' | sha256sum -c -
+          tar --no-same-owner -xzf 'Try-Tiny-0.32.tar.gz'
+          export PERL5LIB=$(printf '%s:' "$root"/deps/*/lib)
+          export PERL5LIB=${PERL5LIB%:}
+          cd "$root"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 90 -o mode.patch 'https://raw.githubusercontent.com/kawamurashingo/cpan-rescue/5c0d7508905196cf3fbfe0c608897f503595ec27/docs/file-copy-recursive-0.45-mode-diagnostics.patch'
+          echo 'c2211a9c03d2c871aae90cc110161091075975c3da04f5617cc93e0856d9cf5d  mode.patch' | sha256sum -c -
+          cp -a File-Copy-Recursive-0.45 baseline
+          cp -a File-Copy-Recursive-0.45 diagnostic
+          (cd diagnostic && patch --dry-run -p1 < ../mode.patch && patch -p1 < ../mode.patch && echo '6c227ee4e3faa6738ce56dffe633bf63d893622c8ccb25ce40f922f07c01199a  t/01.legacy.t' | sha256sum -c -)
+          set +e
+          (cd baseline && prove -v -Ilib t/01.legacy.t); baseline_status=$?
+          (cd diagnostic && prove -v -Ilib t/01.legacy.t); diagnostic_status=$?
+          set -e
+          printf 'baseline_status=%s diagnostic_status=%s\n' "$baseline_status" "$diagnostic_status"
+          test "$baseline_status" -eq 0 && test "$diagnostic_status" -eq 0
+          '@
+          $file = Join-Path $env:CYGWIN_ROOT 'tmp\fcr-mode-probe.sh'
+          [System.IO.File]::WriteAllText($file, $script.Replace("`r`n", "`n"), [System.Text.UTF8Encoding]::new($false))
+          & "$env:CYGWIN_ROOT\bin\bash.exe" --noprofile --norc /tmp/fcr-mode-probe.sh
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
